@@ -1,0 +1,965 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <meta charset="utf-8">
+  <title>Spatial Room</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+    }
+
+    html,
+    body {
+      height: 100%;
+      overflow: hidden;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      background: #0b0f1a;
+    }
+
+    #cam {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1);
+      z-index: 0;
+      display: none;
+    }
+
+    body.cam #cam {
+      display: block;
+    }
+
+    body.cam #view {
+      background: transparent;
+    }
+
+    body.cam #bg,
+    body.cam .floor {
+      display: none !important;
+    }
+
+    body.cam .win {
+      background: rgba(28, 34, 50, .55);
+      backdrop-filter: blur(22px) saturate(1.3);
+    }
+
+    #view {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+      perspective: 1000px;
+      cursor: grab;
+      overflow: hidden;
+      background: linear-gradient(#222b44 0%, #12182a 55%, #0a0d16 100%);
+    }
+
+    #view.drag {
+      cursor: grabbing;
+    }
+
+    #bg {
+      position: absolute;
+      inset: -15% 0;
+      background: url('room.jpg') repeat-x;
+      background-size: auto 100%;
+    }
+
+    #world {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 0;
+      height: 0;
+      transform-style: preserve-3d;
+    }
+
+    .floor {
+      position: absolute;
+      width: 8000px;
+      height: 8000px;
+      margin: -4000px;
+      display: none;
+      transform: translateY(380px) rotateX(90deg);
+      background-image: linear-gradient(rgba(120, 160, 255, .25) 2px, transparent 2px),
+        linear-gradient(90deg, rgba(120, 160, 255, .25) 2px, transparent 2px);
+      background-size: 200px 200px;
+      -webkit-mask-image: radial-gradient(circle, #000 5%, transparent 55%);
+      mask-image: radial-gradient(circle, #000 5%, transparent 55%);
+    }
+
+    .win {
+      position: absolute;
+      display: flex;
+      flex-direction: column;
+      color: #fff;
+      background: rgba(28, 34, 50, .92);
+      border: 1.5px solid rgba(255, 255, 255, .35);
+      border-radius: 28px;
+      overflow: hidden;
+      cursor: default;
+      will-change: transform;
+      box-shadow: 0 0 0 6px rgba(255, 255, 255, .07), 0 30px 80px rgba(0, 0, 0, .6), 0 0 50px rgba(130, 170, 255, .25);
+    }
+
+    .win.hot {
+      border-color: #fff;
+      box-shadow: 0 0 0 6px rgba(255, 255, 255, .18), 0 30px 80px rgba(0, 0, 0, .6), 0 0 80px rgba(150, 190, 255, .7);
+    }
+
+    .win.hidden {
+      display: none;
+    }
+
+    .bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 18px;
+      cursor: grab;
+      user-select: none;
+      background: rgba(255, 255, 255, .08);
+    }
+
+    .title {
+      flex: 1;
+      font-size: 15px;
+      opacity: .9;
+    }
+
+    .x {
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: #ff5f57;
+      border: 0;
+      cursor: pointer;
+    }
+
+    .body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .body iframe {
+      flex: 1;
+      width: 100%;
+      border: 0;
+      background: #fff;
+    }
+
+    .row {
+      display: flex;
+      gap: 8px;
+      padding: 10px 12px;
+    }
+
+    input {
+      flex: 1;
+      padding: 10px 16px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, .25);
+      background: rgba(255, 255, 255, .12);
+      color: #fff;
+      outline: none;
+      font-size: 15px;
+    }
+
+    input::placeholder {
+      color: rgba(255, 255, 255, .6);
+    }
+
+    button.go {
+      padding: 10px 18px;
+      border-radius: 999px;
+      border: 0;
+      cursor: pointer;
+      background: rgba(255, 255, 255, .22);
+      color: #fff;
+      font-size: 14px;
+    }
+
+    button.go:hover {
+      background: rgba(255, 255, 255, .38);
+    }
+
+    .note {
+      font-size: 12px;
+      opacity: .65;
+      padding: 0 16px 8px;
+    }
+
+    .results {
+      overflow: auto;
+      padding: 4px 14px 14px;
+    }
+
+    .card {
+      padding: 10px 14px;
+      margin: 6px 0;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, .1);
+      cursor: pointer;
+    }
+
+    .card:hover {
+      background: rgba(255, 255, 255, .22);
+    }
+
+    .card b {
+      display: block;
+      font-size: 14px;
+    }
+
+    .card span {
+      font-size: 12px;
+      opacity: .75;
+    }
+
+    .clock {
+      margin: auto;
+      font-size: 56px;
+      font-weight: 300;
+    }
+
+    textarea {
+      flex: 1;
+      margin: 12px;
+      padding: 14px;
+      border-radius: 16px;
+      border: 0;
+      resize: none;
+      background: rgba(255, 255, 255, .12);
+      color: #fff;
+      font-size: 16px;
+      outline: none;
+    }
+
+    /* ---- virtual keyboard ---- */
+    .kbd {
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex: 1;
+    }
+
+    .kr {
+      display: flex;
+      gap: 6px;
+      justify-content: center;
+    }
+
+    .key {
+      flex: 1;
+      max-width: 66px;
+      height: 54px;
+      border-radius: 14px;
+      border: 0;
+      cursor: pointer;
+      background: rgba(255, 255, 255, .14);
+      color: #fff;
+      font-size: 19px;
+      transition: background .1s;
+    }
+
+    .key:hover {
+      background: rgba(255, 255, 255, .3);
+    }
+
+    .key:active {
+      background: #4285f4;
+    }
+
+    .key.on {
+      background: #4285f4;
+    }
+
+    .key.wide {
+      max-width: none;
+      flex: 1.5;
+    }
+
+    .key.space {
+      max-width: none;
+      flex: 5;
+    }
+
+    .vcard {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+    }
+
+    .vcard img {
+      width: 120px;
+      height: 68px;
+      border-radius: 10px;
+      object-fit: cover;
+      flex: none;
+    }
+
+    #dock {
+      position: fixed;
+      left: 50%;
+      bottom: 22px;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 16px;
+      padding: 12px 20px;
+      z-index: 99;
+      background: rgba(40, 46, 64, .55);
+      backdrop-filter: blur(24px);
+      border: 1px solid rgba(255, 255, 255, .25);
+      border-radius: 32px;
+    }
+
+    .app {
+      width: 64px;
+      height: 64px;
+      border-radius: 50%;
+      border: 0;
+      cursor: pointer;
+      font-size: 28px;
+      color: #fff;
+      transition: transform .15s;
+    }
+
+    .app:hover {
+      transform: scale(1.18) translateY(-6px);
+    }
+
+    #hint {
+      position: fixed;
+      top: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      color: #fff;
+      opacity: .75;
+      font-size: 13px;
+      background: rgba(0, 0, 0, .45);
+      padding: 6px 16px;
+      border-radius: 999px;
+      z-index: 99;
+      pointer-events: none;
+      white-space: nowrap;
+    }
+
+    #camBtn {
+      position: fixed;
+      top: 12px;
+      right: 14px;
+      z-index: 99;
+      background: rgba(0, 0, 0, .55);
+      font-size: 15px;
+    }
+
+    #hands {
+      position: fixed;
+      inset: 0;
+      z-index: 200;
+      pointer-events: none;
+    }
+
+    #hud {
+      position: fixed;
+      left: 14px;
+      bottom: 14px;
+      z-index: 99;
+      color: #fff;
+      font-size: 13px;
+      line-height: 1.6;
+      background: rgba(0, 0, 0, .5);
+      padding: 8px 14px;
+      border-radius: 14px;
+      pointer-events: none;
+      display: none;
+    }
+
+    body.cam #hud {
+      display: block;
+    }
+
+    #toast {
+      position: fixed;
+      top: 60px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 300;
+      color: #fff;
+      background: rgba(0, 0, 0, .6);
+      padding: 8px 18px;
+      border-radius: 999px;
+      font-size: 15px;
+      opacity: 0;
+      transition: opacity .25s;
+      pointer-events: none;
+    }
+  </style>
+</head>
+
+<body>
+  <video id="cam" playsinline muted></video>
+  <div id="hint">Drag background to look · Scroll / W S to move · Camera: pinch, 2-hand pinch to resize, 👍 👎 ✌️ swipe
+  </div>
+  <button class="go" id="camBtn">📷 Start camera</button>
+  <div id="hud"></div>
+  <div id="toast"></div>
+
+  <div id="view">
+    <div id="bg"></div>
+    <div id="world">
+      <div class="floor" id="floor"></div>
+
+      <div class="win hidden" id="yt" data-t="14" data-y="-20" style="width:880px;height:560px">
+        <div class="bar"><button class="x"></button>
+          <div class="title">YouTube</div>
+        </div>
+        <div class="body">
+          <div class="row"><input id="ytin" placeholder="Search YouTube or paste a link"><button class="go"
+              id="ytgo">Search</button></div>
+          <div class="results" id="ytres" style="display:none;flex:1"></div>
+          <iframe id="ytframe" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen
+            src="https://www.youtube-nocookie.com/embed/jNQXAC9IVRw?enablejsapi=1"></iframe>
+        </div>
+      </div>
+
+      <div class="win hidden" id="br" data-t="-34" data-y="0" style="width:820px;height:560px">
+        <div class="bar"><button class="x"></button>
+          <div class="title">Browser</div>
+        </div>
+        <div class="body">
+          <div class="row"><input id="brin" placeholder="Web address (try en.m.wikipedia.org)">
+            <button class="go" id="brgo">Go</button><button class="go" id="brtab">New tab</button>
+          </div>
+          <div class="note">Google and some sites block windows. Use "New tab" for those.</div>
+          <iframe id="brframe" src="https://en.m.wikipedia.org"></iframe>
+        </div>
+      </div>
+
+      <div class="win hidden" id="se" data-t="48" data-y="40" style="width:520px;height:520px">
+        <div class="bar"><button class="x"></button>
+          <div class="title">Search</div>
+        </div>
+        <div class="body">
+          <div class="row"><input id="sein" placeholder="Search anything..."><button class="go"
+              id="sego">Search</button></div>
+          <div class="row"><button class="go" id="google">Search on real Google</button></div>
+          <div class="note">Results are from Wikipedia. Click one to open it in the Browser.</div>
+          <div class="results" id="res"></div>
+        </div>
+      </div>
+
+      <div class="win hidden" id="ck" data-t="-62" data-y="-170" style="width:360px;height:190px">
+        <div class="bar"><button class="x"></button>
+          <div class="title">Clock</div>
+        </div>
+        <div class="body">
+          <div class="clock" id="time"></div>
+        </div>
+      </div>
+
+      <div class="win hidden" id="nt" data-t="-72" data-y="110" style="width:340px;height:300px">
+        <div class="bar"><button class="x"></button>
+          <div class="title">Notes</div>
+        </div>
+        <div class="body"><textarea placeholder="Type your notes..."></textarea></div>
+      </div>
+
+      <div class="win hidden" id="kb" data-t="-6" data-y="400" style="width:860px;height:370px">
+        <div class="bar"><button class="x"></button>
+          <div class="title">Keyboard</div>
+        </div>
+        <div class="body">
+          <div class="kbd" id="kbd"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="dock">
+    <button class="app" style="background:#ff0033" data-open="yt">▶</button>
+    <button class="app" style="background:#2b7de9" data-open="br">🌐</button>
+    <button class="app" style="background:#4285f4" data-open="se">🔍</button>
+    <button class="app" style="background:#34a853" data-open="ck">🕒</button>
+    <button class="app" style="background:#f5a623" data-open="nt">📝</button>
+    <button class="app" style="background:#8e5cf7" data-open="kb">⌨️</button>
+  </div>
+  <canvas id="hands"></canvas>
+
+  <script type="module">
+    import { FilesetResolver, GestureRecognizer, FaceLandmarker }
+      from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+    const $ = (id) => document.getElementById(id);
+    const view = $('view'), world = $('world'), bg = $('bg');
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const dz = (v, d) => (v > d ? v - d : v < -d ? v + d : 0);
+    const R = 700;
+
+    // ================= One Euro filter (adaptive smoothing) =================
+    class OneEuro {
+      constructor(minCutoff = 1, beta = 0, dCutoff = 1) { Object.assign(this, { minCutoff, beta, dCutoff }); this.reset(); }
+      reset() { this.t = null; this.x = 0; this.dx = 0; }
+      a(cutoff, dt) { const tau = 1 / (2 * Math.PI * cutoff); return 1 / (1 + tau / dt); }
+      filter(x, t) {
+        if (this.t === null) { this.t = t; this.x = x; this.dx = 0; return x; }
+        const dt = Math.max(1e-3, t - this.t); this.t = t;
+        this.dx += this.a(this.dCutoff, dt) * ((x - this.x) / dt - this.dx);
+        this.x += this.a(this.minCutoff + this.beta * Math.abs(this.dx), dt) * (x - this.x);
+        return this.x;
+      }
+    }
+
+    // ================= smooth 3D engine (targets S -> current C) =================
+    const S = { yaw: 0, pitch: 0, zoom: 150, headX: 0, headY: 0, headZ: 0 };
+    const C = { ...S };
+    const wins = [...document.querySelectorAll('.win')];
+
+    wins.forEach(w => {
+      w.tgt = { t: +w.dataset.t, y: +w.dataset.y, r: R, s: 1 };
+      w.cur = { ...w.tgt };
+      w.style.marginLeft = -parseInt(w.style.width) / 2 + 'px';
+      w.style.marginTop = -parseInt(w.style.height) / 2 + 'px';
+      w.querySelector('.x').onclick = () => w.classList.add('hidden');
+      w.addEventListener('mousedown', () => bringFront(w));
+
+      w.querySelector('.bar').addEventListener('mousedown', (e) => {
+        if (e.target.classList.contains('x')) return;
+        e.stopPropagation();
+        let lx = e.clientX, ly = e.clientY;
+        freezeFrames(true);
+        const move = (ev) => { w.tgt.t -= (ev.clientX - lx) * 0.07; w.tgt.y += (ev.clientY - ly) * 1.2; lx = ev.clientX; ly = ev.clientY; };
+        const up = () => { freezeFrames(false); removeEventListener('mousemove', move); removeEventListener('mouseup', up); };
+        addEventListener('mousemove', move); addEventListener('mouseup', up);
+      });
+    });
+    function freezeFrames(on) { document.querySelectorAll('iframe').forEach(f => f.style.pointerEvents = on ? 'none' : ''); }
+    function bringFront(w) {
+      const m = Math.min(Infinity, ...wins.filter(o => o !== w && !o.classList.contains('hidden')).map(o => o.tgt.r));
+      if (w.tgt.r >= m) w.tgt.r = Math.max(350, m - 25);
+    }
+    document.querySelectorAll('[data-open]').forEach(b => b.onclick = () => {
+      const w = $(b.dataset.open);
+      w.classList.toggle('hidden');
+      if (!w.classList.contains('hidden')) bringFront(w);
+    });
+
+    function look(dyaw, dpitch) { S.yaw += dyaw; S.pitch = clamp(S.pitch + dpitch, -40, 40); }
+
+    let lastRender = performance.now();
+    function render(now) {
+      requestAnimationFrame(render);
+      const dt = Math.min(0.05, (now - lastRender) / 1000); lastRender = now;
+      const k = 1 - Math.exp(-dt * 10), k2 = 1 - Math.exp(-dt * 12);
+      S.zoom = clamp(S.zoom, -300, 450);
+      for (const key in S) C[key] += (S[key] - C[key]) * k;
+      world.style.transform = `translateZ(${C.zoom + C.headZ}px) rotateX(${C.pitch}deg) rotateY(${C.yaw}deg)`;
+      view.style.perspectiveOrigin = `${50 + C.headX * 100}% ${50 + C.headY * 100}%`;
+      bg.style.backgroundPosition = `${-C.yaw * 16 - C.headX * 120}px ${C.pitch * 6 + C.headY * 80}px`;
+      for (const w of wins) {
+        if (w.classList.contains('hidden')) continue;
+        const c = w.cur, t = w.tgt;
+        for (const p of ['t', 'y', 'r', 's']) c[p] += (t[p] - c[p]) * k2;
+        w.style.transform = `rotateY(${c.t}deg) translate3d(0px, ${c.y}px, ${-c.r}px) scale(${c.s})`;
+      }
+    }
+    requestAnimationFrame(render);
+
+    // room photo fallback (grid floor if no room.jpg)
+    const probe = new Image();
+    probe.onerror = () => { $('floor').style.display = 'block'; };
+    probe.src = 'room.jpg';
+
+    // ================= mouse + keyboard =================
+    view.addEventListener('mousedown', (e) => {
+      if (e.target.closest('.win')) return;
+      let lx = e.clientX, ly = e.clientY;
+      view.classList.add('drag');
+      const move = (ev) => { look(-(ev.clientX - lx) * 0.15, (ev.clientY - ly) * 0.12); lx = ev.clientX; ly = ev.clientY; };
+      const up = () => { view.classList.remove('drag'); removeEventListener('mousemove', move); removeEventListener('mouseup', up); };
+      addEventListener('mousemove', move); addEventListener('mouseup', up);
+    });
+    view.addEventListener('wheel', (e) => { S.zoom -= e.deltaY * 0.4; }, { passive: true });
+    addEventListener('keydown', (e) => {
+      if (['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
+      const k = e.key.toLowerCase();
+      if (k === 'arrowleft' || k === 'a') look(-3, 0);
+      if (k === 'arrowright' || k === 'd') look(3, 0);
+      if (k === 'arrowup') look(0, -3);
+      if (k === 'arrowdown') look(0, 3);
+      if (k === 'w') S.zoom += 40;
+      if (k === 's') S.zoom -= 40;
+      if (k === 'c') recenter();
+    });
+
+    let toastTimer;
+    function toast(msg) { const t = $('toast'); t.textContent = msg; t.style.opacity = 1; clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.opacity = 0, 1300); }
+
+    // ================= apps =================
+    let ytPlaying = false;
+    function ytId(s) {
+      s = s.trim();
+      const m = s.match(/(?:v=|youtu\.be\/|embed\/|shorts\/)([\w-]{11})/);
+      return m ? m[1] : (/^[\w-]{11}$/.test(s) ? s : null);
+    }
+    const YT_KEY = 'AIzaSyCCCUR98DLEcJT-x5Z4dgikhXQiHndlL2o';
+    const decode = s => new DOMParser().parseFromString(s, 'text/html').documentElement.textContent;
+    function playId(id) {
+      $('ytres').style.display = 'none'; $('ytframe').style.display = '';
+      $('ytframe').src = 'https://www.youtube-nocookie.com/embed/' + id + '?autoplay=1&enablejsapi=1';
+      ytPlaying = true;
+    }
+    async function playYT() {
+      const q = $('ytin').value.trim(); if (!q) return;
+      const m = q.match(/(?:v=|youtu\.be\/|embed\/|shorts\/)([\w-]{11})/);
+      if (m) return playId(m[1]);                       // it's a link
+      if (YT_KEY.startsWith('PASTE')) { toast('Add your YouTube API key first'); return; }
+      const res = $('ytres');
+      $('ytframe').style.display = 'none'; res.style.display = 'block';
+      res.innerHTML = '<div class="note">Searching...</div>';
+      try {
+        const r = await fetch('https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&maxResults=8&key='
+          + YT_KEY + '&q=' + encodeURIComponent(q));
+        const j = await r.json();
+        if (j.error) throw new Error(j.error.message);
+        res.innerHTML = '';
+        j.items.forEach(it => {
+          const c = document.createElement('div'); c.className = 'card vcard';
+          c.innerHTML = '<img><div><b></b><span></span></div>';
+          c.querySelector('img').src = it.snippet.thumbnails.default.url;
+          c.querySelector('b').textContent = decode(it.snippet.title);
+          c.querySelector('span').textContent = decode(it.snippet.channelTitle);
+          c.onclick = () => playId(it.id.videoId);
+          res.appendChild(c);
+        });
+        if (!j.items.length) res.innerHTML = '<div class="note">No results</div>';
+      } catch (e) { res.innerHTML = '<div class="note">Search failed: ' + e.message + '</div>'; }
+    }
+    function toggleYT() {
+      ytPlaying = !ytPlaying;
+      $('ytframe').contentWindow.postMessage(JSON.stringify({ event: 'command', func: ytPlaying ? 'playVideo' : 'pauseVideo', args: '' }), '*');
+      toast(ytPlaying ? '▶ Play' : '⏸ Pause');
+    }
+    $('ytgo').onclick = playYT;
+    $('ytin').onkeydown = (e) => e.key === 'Enter' && playYT();
+
+    const norm = (u) => /^https?:\/\//.test(u.trim()) ? u.trim() : 'https://' + u.trim();
+    function goBrowser(u) { $('brin').value = u; $('brframe').src = norm(u); }
+    $('brgo').onclick = () => goBrowser($('brin').value);
+    $('brin').onkeydown = (e) => e.key === 'Enter' && goBrowser($('brin').value);
+    $('brtab').onclick = () => window.open(norm($('brin').value || 'google.com'), '_blank');
+
+    async function doSearch() {
+      const q = $('sein').value.trim(); if (!q) return;
+      $('res').innerHTML = '<div class="note">Searching...</div>';
+      try {
+        const r = await fetch('https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*&srlimit=6&srsearch=' + encodeURIComponent(q));
+        const j = await r.json();
+        $('res').innerHTML = '';
+        j.query.search.forEach(it => {
+          const c = document.createElement('div'); c.className = 'card';
+          c.innerHTML = '<b></b><span></span>';
+          c.querySelector('b').textContent = it.title;
+          c.querySelector('span').textContent = it.snippet.replace(/<[^>]+>/g, '') + '...';
+          c.onclick = () => {
+            $('br').classList.remove('hidden'); bringFront($('br'));
+            goBrowser('en.m.wikipedia.org/wiki/' + encodeURIComponent(it.title.replace(/ /g, '_')));
+          };
+          $('res').appendChild(c);
+        });
+        if (!j.query.search.length) $('res').innerHTML = '<div class="note">No results</div>';
+      } catch (e) { $('res').innerHTML = '<div class="note">Search failed</div>'; }
+    }
+    $('sego').onclick = doSearch;
+    $('sein').onkeydown = (e) => e.key === 'Enter' && doSearch();
+    $('google').onclick = () => window.open('https://www.google.com/search?q=' + encodeURIComponent($('sein').value.trim()), '_blank');
+
+    // ================= virtual keyboard =================
+    $('kb').tgt.r = 620; $('kb').cur.r = 620;   // sits a bit closer to you
+    const KROWS = [
+      ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '⌫'],
+      ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'],
+      ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', '⏎'],
+      ['⇧', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.'],
+      ['@', '-', '_', ':', '/', '␣', '?', '=', '&']
+    ];
+    let kbTarget = null, kbShift = false;
+    const keyEls = [];
+
+    KROWS.forEach(row => {
+      const r = document.createElement('div'); r.className = 'kr';
+      row.forEach(k => {
+        const b = document.createElement('button');
+        b.className = 'key' + (['⌫', '⏎', '⇧'].includes(k) ? ' wide' : '') + (k === '␣' ? ' space' : '');
+        b.dataset.k = k; b.textContent = k === '␣' ? 'space' : k;
+        b.addEventListener('mousedown', e => e.preventDefault());   // keep focus in the text box
+        b.onclick = () => keyPress(k);
+        r.appendChild(b); keyEls.push(b);
+      });
+      $('kbd').appendChild(r);
+    });
+
+    function kbInsert(txt) {
+      const t = kbTarget, s = t.selectionStart ?? t.value.length, e = t.selectionEnd ?? s;
+      t.setRangeText(txt, s, e, 'end');
+      t.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    function keyPress(k) {
+      if (!kbTarget) { toast('👆 Tap a text box first'); return; }
+      if (k === '⇧') { kbShift = !kbShift; }
+      else if (k === '⌫') {
+        const s = kbTarget.selectionStart, e = kbTarget.selectionEnd;
+        if (s !== e) kbInsert('');
+        else if (s > 0) { kbTarget.setRangeText('', s - 1, s, 'end'); kbTarget.dispatchEvent(new Event('input', { bubbles: true })); }
+      }
+      else if (k === '⏎') {
+        if (kbTarget.tagName === 'TEXTAREA') kbInsert('\n');
+        else kbTarget.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      }
+      else { kbInsert(k === '␣' ? ' ' : (kbShift ? k.toUpperCase() : k)); kbShift = false; }
+      keyEls.forEach(b => {
+        const k2 = b.dataset.k;
+        if (/^[a-z]$/.test(k2)) b.textContent = kbShift ? k2.toUpperCase() : k2;
+        if (k2 === '⇧') b.classList.toggle('on', kbShift);
+      });
+      kbTarget.focus({ preventScroll: true });
+    }
+    // remember the last text box + auto-open keyboard
+    document.addEventListener('focusin', e => {
+      if (!e.target.matches('input, textarea')) return;
+      kbTarget = e.target;
+      const w = $('kb');
+      if (w.classList.contains('hidden')) { w.classList.remove('hidden'); bringFront(w); }
+    });
+
+    const tick = () => $('time').textContent = new Date().toLocaleTimeString();
+    setInterval(tick, 1000); tick();
+    $('yt').classList.remove('hidden');
+    $('br').classList.remove('hidden');
+
+    // =====================================================================
+    //  CAMERA: passthrough + head tracking + distance + hand gestures
+    // =====================================================================
+    const BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
+    const GEST_URL = 'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task';
+    const FACE_URL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+    const video = $('cam'), hc = $('hands'), ctx = hc.getContext('2d');
+    let gestRec, faceLm;
+    const sizeCanvas = () => { hc.width = innerWidth; hc.height = innerHeight; };
+    addEventListener('resize', sizeCanvas); sizeCanvas();
+
+    $('camBtn').onclick = async () => {
+      const btn = $('camBtn');
+      if (gestRec) return;
+      btn.textContent = '⏳ Loading...';
+      try {
+        video.srcObject = await navigator.mediaDevices.getUserMedia({
+          video: { width: 1280, height: 720, frameRate: { ideal: 60 }, facingMode: 'user' }, audio: false
+        });
+        await video.play();
+        document.body.classList.add('cam');
+        const fs = await FilesetResolver.forVisionTasks(BASE);
+        const make = async (Cls, url, extra) => {
+          for (const delegate of ['GPU', 'CPU']) {
+            try { return await Cls.createFromOptions(fs, { baseOptions: { modelAssetPath: url, delegate }, runningMode: 'VIDEO', ...extra }); }
+            catch (e) { if (delegate === 'CPU') throw e; }
+          }
+        };
+        gestRec = await make(GestureRecognizer, GEST_URL, { numHands: 2 });
+        faceLm = await make(FaceLandmarker, FACE_URL, { numFaces: 1 });
+        btn.textContent = '📷 Camera on';
+        loop();
+      } catch (e) {
+        btn.textContent = '📷 Start camera';
+        alert('Camera or AI failed to start: ' + e.message);
+      }
+    };
+
+    let lastT = -1, frame = 0;
+    function loop() {
+      requestAnimationFrame(loop);
+      if (video.readyState < 2 || video.currentTime === lastT) return;
+      lastT = video.currentTime; frame++;
+      const now = performance.now();
+      try { handleHands(gestRec.recognizeForVideo(video, now)); } catch (e) { console.warn(e); }
+      if (frame % 2 === 0) { try { handleFace(faceLm.detectForVideo(video, now).faceLandmarks); } catch (e) { console.warn(e); } }
+    }
+
+    // ---------------- head tracking + distance ----------------
+    const H = { x: 0, y: 0, d: 60, ok: false };
+    let cal = null;
+    const hf = { x: new OneEuro(0.8, 3), y: new OneEuro(0.8, 3), d: new OneEuro(0.6, 0.05) };
+
+    function handleFace(faces) {
+      if (!faces.length) { H.ok = false; return; }
+      const L = faces[0], vw = video.videoWidth, vh = video.videoHeight;
+      const hasIris = L.length >= 478;
+      const a = hasIris ? L[468] : L[33], b = hasIris ? L[473] : L[263];
+      const realCm = hasIris ? 6.3 : 9.0;                     // average eye distance
+      const px = Math.hypot((a.x - b.x) * vw, (a.y - b.y) * vh);
+      if (px < 5) return;
+      const dist = 0.75 * vw * realCm / px;                    // approx. webcam focal length
+      const mx = -((a.x + b.x) / 2 - 0.5), my = (a.y + b.y) / 2 - 0.5;
+      const t = performance.now() / 1000;
+      H.x = hf.x.filter(mx, t); H.y = hf.y.filter(my, t); H.d = hf.d.filter(dist, t); H.ok = true;
+      if (!cal) cal = { x: H.x, y: H.y, d: H.d };
+      S.headX = (H.x - cal.x) * 1.3;
+      S.headY = (H.y - cal.y) * 1.3;
+      S.headZ = clamp(dz(cal.d - H.d, 2.5) * 10, -240, 240);  // lean in = room comes closer
+    }
+    function recenter() { if (H.ok) cal = { x: H.x, y: H.y, d: H.d }; S.yaw = 0; S.pitch = 0; toast('🎯 Recentred'); }
+
+    // ---------------- hand tracking + gestures ----------------
+    const HS = {};
+    function hstate(id) {
+      return HS[id] ||= {
+        fx: new OneEuro(1.2, 0.02), fy: new OneEuro(1.2, 0.02), mfx: new OneEuro(1.2, 0.02),
+        mfy: new OneEuro(1.2, 0.02), fs: new OneEuro(0.8, 4), pinch: false, cnt: 0, edge: null,
+        px: 0, py: 0, mx: 0, my: 0, size: 0.2, gest: 'None', sw: []
+      };
+    }
+    let drag = null, resize = null, hot = null, swipeCool = 0, lastGest = '–', handCount = 0;
+    const holds = {};
+    function hold(key, on, ms) {
+      const h = holds[key] || (holds[key] = { t: 0, fired: false });
+      if (!on) { h.t = 0; h.fired = false; return 0; }
+      if (!h.t) h.t = performance.now();
+      const p = Math.min(1, (performance.now() - h.t) / ms);
+      if (p >= 1 && !h.fired) { h.fired = true; return 2; }
+      return h.fired ? 0 : p;
+    }
+    function setHot(w) { if (hot === w) return; if (hot) hot.classList.remove('hot'); hot = w; if (hot) hot.classList.add('hot'); }
+    function ring(x, y, p, color) {
+      ctx.beginPath(); ctx.arc(x, y, 34, -Math.PI / 2, -Math.PI / 2 + p * Math.PI * 2);
+      ctx.lineWidth = 5; ctx.strokeStyle = color; ctx.stroke();
+    }
+
+    function handleHands(res) {
+      ctx.clearRect(0, 0, hc.width, hc.height);
+      const now = performance.now(), t = now / 1000, vw = video.videoWidth, vh = video.videoHeight;
+      const present = {};
+
+      res.landmarks.forEach((lm, i) => {
+        const id = res.handedness[i]?.[0]?.categoryName || ('H' + i);
+        const g = res.gestures[i]?.[0];
+        const st = hstate(id); present[id] = true;
+        const d = (a, b) => Math.hypot((lm[a].x - lm[b].x) * vw, (lm[a].y - lm[b].y) * vh);
+
+        st.gest = g && g.score > 0.6 ? g.categoryName : 'None';
+        st.size = st.fs.filter(d(0, 9) / vh, t);
+        st.px = st.fx.filter((1 - (lm[4].x + lm[8].x) / 2) * innerWidth, t);
+        st.py = st.fy.filter(((lm[4].y + lm[8].y) / 2) * innerHeight, t);
+        st.mx = st.mfx.filter((1 - lm[9].x) * innerWidth, t);
+        st.my = st.mfy.filter(lm[9].y * innerHeight, t);
+
+        const ratio = d(4, 8) / d(0, 9);
+        const blocked = ['Thumb_Up', 'Thumb_Down', 'Victory'].includes(st.gest);
+        const want = !blocked && ratio < (st.pinch ? 0.42 : 0.28);
+        st.edge = null;
+        if (want !== st.pinch) { if (++st.cnt >= 2) { st.pinch = want; st.cnt = 0; st.edge = want ? 'start' : 'end'; } }
+        else st.cnt = 0;
+
+        ctx.fillStyle = 'rgba(255,255,255,.45)';
+        lm.forEach(p => { ctx.beginPath(); ctx.arc((1 - p.x) * hc.width, p.y * hc.height, 3, 0, 7); ctx.fill(); });
+      });
+
+      // hands that disappeared
+      for (const id in HS) if (!present[id]) {
+        const st = HS[id]; st.pinch = false; st.cnt = 0; st.sw = [];
+        [st.fx, st.fy, st.mfx, st.mfy, st.fs].forEach(f => f.reset());
+        if (drag && drag.id === id) { drag = null; resize = null; }
+      }
+      handCount = Object.keys(present).length;
+      if (!handCount) { setHot(null); return; }
+
+      // pinch start / end
+      for (const id in present) {
+        const st = HS[id];
+        if (st.edge === 'start' && !drag) startDrag(id);
+        if (st.edge === 'end' && drag && drag.id === id) { drag = null; resize = null; }
+      }
+      if (drag) updateDrag(present);
+
+      // other gestures (👍 👎 ✌️ swipe) + cursors
+      let hovered = null;
+      for (const id in present) {
+        const st = HS[id];
+        const under = (x, y) => { const el = document.elementFromPoint(x, y); return el && el.closest ? el.closest('.win') : null; };
+        const palmWin = under(st.mx, st.my);
+        if (!hovered) hovered = under(st.px, st.py);
+        if (st.gest !== 'None') lastGest = { Thumb_Up: '👍', Thumb_Down: '👎', Victory: '✌️', Open_Palm: '🖐️', Closed_Fist: '✊', Pointing_Up: '☝️', ILoveYou: '🤟' }[st.gest] || st.gest;
+
+        const rc = hold('close' + id, st.gest === 'Thumb_Down' && palmWin, 1000);
+        if (rc === 2) { palmWin.classList.add('hidden'); toast('❌ Closed'); } else if (rc > 0) ring(st.mx, st.my, rc, '#ff5f57');
+        const ru = hold('up' + id, st.gest === 'Thumb_Up', 600);
+        if (ru === 2) toggleYT(); else if (ru > 0) ring(st.mx, st.my, ru, '#6ee7a8');
+        const rv = hold('vic' + id, st.gest === 'Victory', 800);
+        if (rv === 2) recenter(); else if (rv > 0) ring(st.mx, st.my, rv, '#8ab4f8');
+
+        if (st.gest === 'Open_Palm') {
+          st.sw.push({ t: now, x: st.mx });
+          while (st.sw.length && now - st.sw[0].t > 400) st.sw.shift();
+          if (st.sw.length > 3 && now > swipeCool) {
+            const dx = st.sw[st.sw.length - 1].x - st.sw[0].x;
+            if (Math.abs(dx) > innerWidth * 0.35) { S.yaw -= Math.sign(dx) * 40; swipeCool = now + 800; st.sw = []; toast(dx > 0 ? '➡ Rotate' : '⬅ Rotate'); }
+          }
+        } else st.sw = [];
+
+        ctx.beginPath(); ctx.arc(st.px, st.py, st.pinch ? 11 : 20, 0, 7);
+        ctx.lineWidth = 3; ctx.strokeStyle = st.pinch ? '#6ee7a8' : '#fff'; ctx.stroke();
+        if (st.pinch) { ctx.fillStyle = 'rgba(110,231,168,.5)'; ctx.fill(); }
+      }
+      setHot(drag && drag.win ? drag.win : hovered);
+    }
+
+    function startDrag(id) {
+      const st = HS[id];
+      const el = document.elementFromPoint(st.px, st.py);
+      const btn = el && el.closest && el.closest('button, .card');
+      if (btn) { btn.click(); return; }
+      if (el && el.closest && el.closest('input, textarea')) { el.focus(); return; }
+      const win = el && el.closest ? el.closest('.win') : null;
+      if (win) { bringFront(win); drag = { id, win, lx: st.px, ly: st.py, baseSize: st.size, baseR: win.tgt.r }; }
+      else drag = { id, win: null, lx: st.px, ly: st.py };
+    }
+
+    function updateDrag(present) {
+      const st = HS[drag.id];
+      if (!st || !st.pinch) { drag = null; resize = null; return; }
+      const dx = st.px - drag.lx, dy = st.py - drag.ly; drag.lx = st.px; drag.ly = st.py;
+
+      if (!drag.win) { look(-dx * 0.15, dy * 0.12); return; }
+
+      // second hand pinching too -> two-hand resize
+      const other = Object.keys(present).find(k => k !== drag.id && HS[k].pinch);
+      if (other) {
+        const o = HS[other], dist = Math.hypot(st.px - o.px, st.py - o.py);
+        if (!resize) resize = { d0: dist, s0: drag.win.tgt.s };
+        drag.win.tgt.s = clamp(resize.s0 * dist / resize.d0, 0.5, 2.2);
+        return;
+      }
+      resize = null;
+
+      drag.win.tgt.t -= dx * 0.08;
+      drag.win.tgt.y += dy * 1.2;
+      // push / pull in depth: hand closer to camera -> window comes closer
+      const ratio = st.size / drag.baseSize;
+      drag.win.tgt.r = clamp(drag.baseR - dz(ratio - 1, 0.06) * 700, 350, 1200);
+    }
+
+    // ---------------- HUD ----------------
+    setInterval(() => {
+      if (!document.body.classList.contains('cam')) return;
+      const head = H.ok ? `✅ ${Math.round(H.d)} cm` : '❌ no face';
+      $('hud').innerHTML = `Head: ${head}<br>Hands: ${handCount} · Last gesture: ${lastGest}`;
+    }, 250);
+  </script>
+</body>
+
+</html>

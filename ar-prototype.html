@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#080d18">
+<title>Spatial Room — AR Prototype</title>
+<style>
+:root{color-scheme:dark;font-family:Inter,system-ui,Arial,sans-serif}
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#080d18;color:#fff}
+#overlay{position:fixed;inset:0;pointer-events:none;display:flex;flex-direction:column;justify-content:space-between;padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom);z-index:5}
+header,.panel{pointer-events:auto}
+header{padding:14px 16px;border:1px solid #ffffff20;border-radius:18px;background:#101a2bdc;backdrop-filter:blur(12px);margin-top:10px}
+h1{font-size:18px;margin:0 0 4px}
+#status{font-size:12px;color:#b7c6df;line-height:1.45}
+.panel{align-self:center;max-width:520px;width:100%;padding:14px 16px;border:1px solid #ffffff20;border-radius:18px;background:#101a2be8;backdrop-filter:blur(12px);margin-bottom:12px}
+#help{font-size:13px;line-height:1.5;color:#d5e0f2;margin:0 0 12px}
+.controls{display:flex;gap:9px;flex-wrap:wrap}
+button{border:0;border-radius:12px;padding:12px 15px;font-weight:700;color:white;background:#2563eb;font-size:14px}
+button.secondary{background:#263449}
+button:disabled{opacity:.45}
+#place{background:#0f9d70}
+#reticleHint{font-size:12px;color:#9fb1cb;margin-top:10px}
+canvas{display:block}
+</style>
+</head>
+<body>
+<div id="overlay">
+  <header>
+    <h1>Spatial Room · AR</h1>
+    <div id="status">Ready. Start AR to view your room through the rear camera.</div>
+  </header>
+  <section class="panel">
+    <p id="help">Move your phone to explore the room. Aim at a floor or wall and tap <b>Place screen</b>. The screen stays anchored while this AR session is active.</p>
+    <div class="controls">
+      <button id="start">Start AR</button>
+      <button id="place" disabled>Place screen</button>
+      <button id="reset" class="secondary" disabled>Remove screens</button>
+    </div>
+    <div id="reticleHint">Requires a supported Android device/browser with WebXR ARCore support. Open over HTTPS.</div>
+  </section>
+</div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+const $=s=>document.querySelector(s);
+let renderer,scene,camera,reticle,session,hitTestSource,viewerSpace,localSpace,lastHit=null;
+const placed=[];
+function say(s){$('#status').textContent=s}
+
+function makeScreen(){
+  const canvas=document.createElement('canvas');canvas.width=1024;canvas.height=576;
+  const c=canvas.getContext('2d');
+  const g=c.createLinearGradient(0,0,1024,576);
+  g.addColorStop(0,'#101b36');g.addColorStop(.55,'#174a75');g.addColorStop(1,'#111827');
+  c.fillStyle=g;c.fillRect(0,0,1024,576);
+  c.strokeStyle='rgba(255,255,255,.2)';c.lineWidth=5;c.strokeRect(18,18,988,540);
+  c.fillStyle='#fff';c.font='bold 64px system-ui';c.fillText('SPATIAL SCREEN',64,150);
+  c.fillStyle='#c8dcff';c.font='32px system-ui';c.fillText('Anchored in your room',66,212);
+  c.fillStyle='rgba(255,255,255,.8)';c.font='24px system-ui';c.fillText('Move around to see the perspective change',66,480);
+  const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;
+  return new THREE.Mesh(new THREE.PlaneGeometry(1.2,.675),
+    new THREE.MeshBasicMaterial({map:texture,side:THREE.DoubleSide}));
+}
+
+async function init(){
+  if(renderer)return;
+  renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setSize(innerWidth,innerHeight);
+  renderer.xr.enabled=true;renderer.xr.setReferenceSpaceType('local');
+  document.body.appendChild(renderer.domElement);
+  scene=new THREE.Scene();camera=new THREE.PerspectiveCamera();
+  scene.add(new THREE.HemisphereLight(0xffffff,0x667788,1.4));
+  reticle=new THREE.Mesh(new THREE.RingGeometry(.075,.095,32).rotateX(-Math.PI/2),
+    new THREE.MeshBasicMaterial({color:0x35e6ad}));
+  reticle.matrixAutoUpdate=false;reticle.visible=false;scene.add(reticle);
+  renderer.setAnimationLoop(render);
+}
+
+async function startAR(){
+  const b=$('#start');b.disabled=true;say('Checking AR support…');
+  try{
+    if(!navigator.xr)throw new Error('WebXR is not available in this browser. Try a supported Android Chrome browser.');
+    if(!await navigator.xr.isSessionSupported('immersive-ar'))
+      throw new Error('Immersive AR is not supported on this device/browser. Check ARCore compatibility and Google Play Services for AR.');
+    await init();
+    session=await navigator.xr.requestSession('immersive-ar',{
+      requiredFeatures:['hit-test'],
+      optionalFeatures:['anchors','dom-overlay'],
+      domOverlay:{root:$('#overlay')}
+    });
+    await renderer.xr.setSession(session);
+    localSpace=await session.requestReferenceSpace('local');
+    viewerSpace=await session.requestReferenceSpace('viewer');
+    hitTestSource=await session.requestHitTestSource({space:viewerSpace});
+    session.addEventListener('end',endSession,{once:true});
+    session.addEventListener('select',()=>placeScreen());
+    $('#place').disabled=false;$('#reset').disabled=false;
+    b.textContent='AR active';say('AR active. Move your phone slowly to scan the room.');
+    $('#help').innerHTML='Aim the centre reticle at a floor or wall. Tap <b>Place screen</b>. Walk around with your phone to see the screen from different angles.';
+  }catch(e){b.disabled=false;say(e.message||'Could not start AR.');console.error(e)}
+}
+
+function render(_t,frame){
+  if(!renderer)return;
+  if(frame&&hitTestSource&&localSpace){
+    const hits=frame.getHitTestResults(hitTestSource);
+    if(hits.length){
+      const pose=hits[0].getPose(localSpace);
+      if(pose){reticle.visible=true;reticle.matrix.fromArray(pose.transform.matrix);lastHit=hits[0]}
+    }else{reticle.visible=false;lastHit=null}
+  }
+  renderer.render(scene,camera);
+}
+
+async function placeScreen(){
+  if(!session||!lastHit){say('No surface found yet. Slowly move your phone and aim at a surface.');return}
+  const pose=lastHit.getPose(localSpace);if(!pose)return;
+  const screen=makeScreen();
+  const transform=new THREE.Matrix4().fromArray(pose.transform.matrix);
+  screen.position.setFromMatrixPosition(transform);
+  // Face the viewer while retaining the detected surface position.
+  const viewerPosition=new THREE.Vector3().setFromMatrixPosition(renderer.xr.getCamera().matrixWorld);
+  screen.lookAt(viewerPosition);
+  scene.add(screen);placed.push(screen);
+  try{
+    if(typeof lastHit.createAnchor==='function'){
+      const anchor=await lastHit.createAnchor();screen.userData.anchor=anchor;
+    }
+  }catch(e){console.info('Native anchor unavailable; using session-local placement.',e)}
+  say('Screen placed. Move around it to see perspective change.');
+}
+function removeScreens(){
+  for(const o of placed){
+    scene.remove(o);o.geometry.dispose();o.material.map?.dispose();o.material.dispose();
+    if(o.userData.anchor?.delete)o.userData.anchor.delete();
+  }
+  placed.length=0;say('Virtual screens removed.');
+}
+function endSession(){
+  hitTestSource?.cancel?.();hitTestSource=null;viewerSpace=null;localSpace=null;lastHit=null;
+  reticle.visible=false;removeScreens();session=null;
+  $('#place').disabled=true;$('#reset').disabled=true;
+  $('#start').disabled=false;$('#start').textContent='Start AR';
+  say('AR session ended. Session-placed screens were cleared.');
+}
+$('#start').addEventListener('click',startAR);
+$('#place').addEventListener('click',placeScreen);
+$('#reset').addEventListener('click',removeScreens);
+addEventListener('resize',()=>{if(renderer)renderer.setSize(innerWidth,innerHeight)});
+if(!navigator.xr)say('WebXR not detected. Open this page in a supported Android browser.');
+</script>
+</body>
+</html>

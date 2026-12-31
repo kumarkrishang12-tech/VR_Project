@@ -1,155 +1,1684 @@
-<!doctype html>
-<html lang="en">
+<!DOCTYPE html>
+<html>
+
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<meta name="theme-color" content="#080d18">
-<title>Spatial Room — AR Prototype</title>
-<style>
-:root{color-scheme:dark;font-family:Inter,system-ui,Arial,sans-serif}
-*{box-sizing:border-box}
-html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#080d18;color:#fff}
-#overlay{position:fixed;inset:0;pointer-events:none;display:flex;flex-direction:column;justify-content:space-between;padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom);z-index:5}
-header,.panel{pointer-events:auto}
-header{padding:14px 16px;border:1px solid #ffffff20;border-radius:18px;background:#101a2bdc;backdrop-filter:blur(12px);margin-top:10px}
-h1{font-size:18px;margin:0 0 4px}
-#status{font-size:12px;color:#b7c6df;line-height:1.45}
-.panel{align-self:center;max-width:520px;width:100%;padding:14px 16px;border:1px solid #ffffff20;border-radius:18px;background:#101a2be8;backdrop-filter:blur(12px);margin-bottom:12px}
-#help{font-size:13px;line-height:1.5;color:#d5e0f2;margin:0 0 12px}
-.controls{display:flex;gap:9px;flex-wrap:wrap}
-button{border:0;border-radius:12px;padding:12px 15px;font-weight:700;color:white;background:#2563eb;font-size:14px}
-button.secondary{background:#263449}
-button:disabled{opacity:.45}
-#place{background:#0f9d70}
-#reticleHint{font-size:12px;color:#9fb1cb;margin-top:10px}
-canvas{display:block}
-</style>
-</head>
-<body>
-<div id="overlay">
-  <header>
-    <h1>Spatial Room · AR</h1>
-    <div id="status">Ready. Start AR to view your room through the rear camera.</div>
-  </header>
-  <section class="panel">
-    <p id="help">Move your phone to explore the room. Aim at a floor or wall and tap <b>Place screen</b>. The screen stays anchored while this AR session is active.</p>
-    <div class="controls">
-      <button id="start">Start AR</button>
-      <button id="place" disabled>Place screen</button>
-      <button id="reset" class="secondary" disabled>Remove screens</button>
-    </div>
-    <div id="reticleHint">Requires a supported Android device/browser with WebXR ARCore support. Open over HTTPS.</div>
-  </section>
-</div>
-<script type="module">
-import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
-
-const $=s=>document.querySelector(s);
-let renderer,scene,camera,reticle,session,hitTestSource,viewerSpace,localSpace,lastHit=null;
-const placed=[];
-function say(s){$('#status').textContent=s}
-
-function makeScreen(){
-  const canvas=document.createElement('canvas');canvas.width=1024;canvas.height=576;
-  const c=canvas.getContext('2d');
-  const g=c.createLinearGradient(0,0,1024,576);
-  g.addColorStop(0,'#101b36');g.addColorStop(.55,'#174a75');g.addColorStop(1,'#111827');
-  c.fillStyle=g;c.fillRect(0,0,1024,576);
-  c.strokeStyle='rgba(255,255,255,.2)';c.lineWidth=5;c.strokeRect(18,18,988,540);
-  c.fillStyle='#fff';c.font='bold 64px system-ui';c.fillText('SPATIAL SCREEN',64,150);
-  c.fillStyle='#c8dcff';c.font='32px system-ui';c.fillText('Anchored in your room',66,212);
-  c.fillStyle='rgba(255,255,255,.8)';c.font='24px system-ui';c.fillText('Move around to see the perspective change',66,480);
-  const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;
-  return new THREE.Mesh(new THREE.PlaneGeometry(1.2,.675),
-    new THREE.MeshBasicMaterial({map:texture,side:THREE.DoubleSide}));
-}
-
-async function init(){
-  if(renderer)return;
-  renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
-  renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setSize(innerWidth,innerHeight);
-  renderer.xr.enabled=true;renderer.xr.setReferenceSpaceType('local');
-  document.body.appendChild(renderer.domElement);
-  scene=new THREE.Scene();camera=new THREE.PerspectiveCamera();
-  scene.add(new THREE.HemisphereLight(0xffffff,0x667788,1.4));
-  reticle=new THREE.Mesh(new THREE.RingGeometry(.075,.095,32).rotateX(-Math.PI/2),
-    new THREE.MeshBasicMaterial({color:0x35e6ad}));
-  reticle.matrixAutoUpdate=false;reticle.visible=false;scene.add(reticle);
-  renderer.setAnimationLoop(render);
-}
-
-async function startAR(){
-  const b=$('#start');b.disabled=true;say('Checking AR support…');
-  try{
-    if(!navigator.xr)throw new Error('WebXR is not available in this browser. Try a supported Android Chrome browser.');
-    if(!await navigator.xr.isSessionSupported('immersive-ar'))
-      throw new Error('Immersive AR is not supported on this device/browser. Check ARCore compatibility and Google Play Services for AR.');
-    await init();
-    session=await navigator.xr.requestSession('immersive-ar',{
-      requiredFeatures:['hit-test'],
-      optionalFeatures:['anchors','dom-overlay'],
-      domOverlay:{root:$('#overlay')}
-    });
-    await renderer.xr.setSession(session);
-    localSpace=await session.requestReferenceSpace('local');
-    viewerSpace=await session.requestReferenceSpace('viewer');
-    hitTestSource=await session.requestHitTestSource({space:viewerSpace});
-    session.addEventListener('end',endSession,{once:true});
-    session.addEventListener('select',()=>placeScreen());
-    $('#place').disabled=false;$('#reset').disabled=false;
-    b.textContent='AR active';say('AR active. Move your phone slowly to scan the room.');
-    $('#help').innerHTML='Aim the centre reticle at a floor or wall. Tap <b>Place screen</b>. Walk around with your phone to see the screen from different angles.';
-  }catch(e){b.disabled=false;say(e.message||'Could not start AR.');console.error(e)}
-}
-
-function render(_t,frame){
-  if(!renderer)return;
-  if(frame&&hitTestSource&&localSpace){
-    const hits=frame.getHitTestResults(hitTestSource);
-    if(hits.length){
-      const pose=hits[0].getPose(localSpace);
-      if(pose){reticle.visible=true;reticle.matrix.fromArray(pose.transform.matrix);lastHit=hits[0]}
-    }else{reticle.visible=false;lastHit=null}
-  }
-  renderer.render(scene,camera);
-}
-
-async function placeScreen(){
-  if(!session||!lastHit){say('No surface found yet. Slowly move your phone and aim at a surface.');return}
-  const pose=lastHit.getPose(localSpace);if(!pose)return;
-  const screen=makeScreen();
-  const transform=new THREE.Matrix4().fromArray(pose.transform.matrix);
-  screen.position.setFromMatrixPosition(transform);
-  // Face the viewer while retaining the detected surface position.
-  const viewerPosition=new THREE.Vector3().setFromMatrixPosition(renderer.xr.getCamera().matrixWorld);
-  screen.lookAt(viewerPosition);
-  scene.add(screen);placed.push(screen);
-  try{
-    if(typeof lastHit.createAnchor==='function'){
-      const anchor=await lastHit.createAnchor();screen.userData.anchor=anchor;
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>NEXUS VISION — Spatial Environment</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
     }
-  }catch(e){console.info('Native anchor unavailable; using session-local placement.',e)}
-  say('Screen placed. Move around it to see perspective change.');
-}
-function removeScreens(){
-  for(const o of placed){
-    scene.remove(o);o.geometry.dispose();o.material.map?.dispose();o.material.dispose();
-    if(o.userData.anchor?.delete)o.userData.anchor.delete();
-  }
-  placed.length=0;say('Virtual screens removed.');
-}
-function endSession(){
-  hitTestSource?.cancel?.();hitTestSource=null;viewerSpace=null;localSpace=null;lastHit=null;
-  reticle.visible=false;removeScreens();session=null;
-  $('#place').disabled=true;$('#reset').disabled=true;
-  $('#start').disabled=false;$('#start').textContent='Start AR';
-  say('AR session ended. Session-placed screens were cleared.');
-}
-$('#start').addEventListener('click',startAR);
-$('#place').addEventListener('click',placeScreen);
-$('#reset').addEventListener('click',removeScreens);
-addEventListener('resize',()=>{if(renderer)renderer.setSize(innerWidth,innerHeight)});
-if(!navigator.xr)say('WebXR not detected. Open this page in a supported Android browser.');
-</script>
+
+    html,
+    body {
+      height: 100%;
+      overflow: hidden;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      background: #0b0f1a;
+    }
+
+    #cam {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      z-index: 0;
+      display: none;
+      background: #050812;
+    }
+
+    body.cam #cam {
+      display: block;
+    }
+
+    body.cam #view {
+      background: transparent;
+    }
+
+    body.cam #bg,
+    body.cam .floor {
+      display: none !important;
+    }
+
+    body.cam .win {
+      background: rgba(28, 34, 50, .55);
+      backdrop-filter: blur(22px) saturate(1.3);
+    }
+
+    #view {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+      perspective: 1000px;
+      cursor: grab;
+      overflow: hidden;
+      background: linear-gradient(#222b44 0%, #12182a 55%, #0a0d16 100%);
+    }
+
+    #view.drag {
+      cursor: grabbing;
+    }
+
+    #bg {
+      position: absolute;
+      inset: -15% 0;
+      background: url('room.jpg') repeat-x;
+      background-size: auto 100%;
+    }
+
+    #world {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 0;
+      height: 0;
+      transform-style: preserve-3d;
+    }
+
+    .floor {
+      position: absolute;
+      width: 8000px;
+      height: 8000px;
+      margin: -4000px;
+      display: none;
+      transform: translateY(380px) rotateX(90deg);
+      background-image: linear-gradient(rgba(120, 160, 255, .25) 2px, transparent 2px),
+        linear-gradient(90deg, rgba(120, 160, 255, .25) 2px, transparent 2px);
+      background-size: 200px 200px;
+      -webkit-mask-image: radial-gradient(circle, #000 5%, transparent 55%);
+      mask-image: radial-gradient(circle, #000 5%, transparent 55%);
+    }
+
+    .win {
+      position: absolute;
+      display: flex;
+      flex-direction: column;
+      color: #fff;
+      background: rgba(28, 34, 50, .92);
+      border: 1.5px solid rgba(255, 255, 255, .35);
+      border-radius: 28px;
+      overflow: hidden;
+      cursor: default;
+      will-change: transform;
+      max-width: calc(100vw - 20px);
+      max-height: calc(100vh - 120px);
+      min-width: 240px;
+      min-height: 150px;
+      box-shadow: 0 0 0 6px rgba(255, 255, 255, .07), 0 30px 80px rgba(0, 0, 0, .6), 0 0 50px rgba(130, 170, 255, .25);
+    }
+
+    .win.hot {
+      border-color: #fff;
+      box-shadow: 0 0 0 6px rgba(255, 255, 255, .18), 0 30px 80px rgba(0, 0, 0, .6), 0 0 80px rgba(150, 190, 255, .7);
+    }
+
+    .win.hidden {
+      display: none;
+    }
+
+    .bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 18px;
+      cursor: grab;
+      user-select: none;
+      touch-action: none;
+      background: rgba(255, 255, 255, .08);
+    }
+
+    .title {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 15px;
+      opacity: .9;
+    }
+
+    .x {
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: #ff5f57;
+      border: 0;
+      cursor: pointer;
+    }
+
+    .body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .body iframe {
+      flex: 1;
+      width: 100%;
+      border: 0;
+      background: #fff;
+    }
+
+    .row {
+      display: flex;
+      gap: 8px;
+      padding: 10px 12px;
+    }
+
+    input {
+      flex: 1;
+      padding: 10px 16px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, .25);
+      background: rgba(255, 255, 255, .12);
+      color: #fff;
+      outline: none;
+      font-size: 15px;
+    }
+
+    input::placeholder {
+      color: rgba(255, 255, 255, .6);
+    }
+
+    button.go {
+      padding: 10px 18px;
+      border-radius: 999px;
+      border: 0;
+      cursor: pointer;
+      background: rgba(255, 255, 255, .22);
+      color: #fff;
+      font-size: 14px;
+    }
+
+    button.go:hover {
+      background: rgba(255, 255, 255, .38);
+    }
+
+    .note {
+      font-size: 12px;
+      opacity: .65;
+      padding: 0 16px 8px;
+    }
+
+    .results {
+      overflow: auto;
+      padding: 4px 14px 14px;
+    }
+
+    .card {
+      padding: 10px 14px;
+      margin: 6px 0;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, .1);
+      cursor: pointer;
+    }
+
+    .card:hover {
+      background: rgba(255, 255, 255, .22);
+    }
+
+    .card b {
+      display: block;
+      font-size: 14px;
+    }
+
+    .card span {
+      font-size: 12px;
+      opacity: .75;
+    }
+
+    .clock {
+      margin: auto;
+      font-size: 56px;
+      font-weight: 300;
+    }
+
+    textarea {
+      flex: 1;
+      margin: 12px;
+      padding: 14px;
+      border-radius: 16px;
+      border: 0;
+      resize: none;
+      background: rgba(255, 255, 255, .12);
+      color: #fff;
+      font-size: 16px;
+      outline: none;
+    }
+
+    /* ---- virtual keyboard ---- */
+    .kbd {
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex: 1;
+    }
+
+    .kr {
+      display: flex;
+      gap: 6px;
+      justify-content: center;
+    }
+
+    .key {
+      flex: 1;
+      max-width: 66px;
+      height: 54px;
+      border-radius: 14px;
+      border: 0;
+      cursor: pointer;
+      background: rgba(255, 255, 255, .14);
+      color: #fff;
+      font-size: 19px;
+      transition: background .1s;
+    }
+
+    .key:hover {
+      background: rgba(255, 255, 255, .3);
+    }
+
+    .key:active {
+      background: #4285f4;
+    }
+
+    .key.on {
+      background: #4285f4;
+    }
+
+    .key.wide {
+      max-width: none;
+      flex: 1.5;
+    }
+
+    .key.space {
+      max-width: none;
+      flex: 5;
+    }
+
+    .vcard {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+    }
+
+    .vcard img {
+      width: 120px;
+      height: 68px;
+      border-radius: 10px;
+      object-fit: cover;
+      flex: none;
+    }
+
+    #dock {
+      position: fixed;
+      left: 50%;
+      bottom: 22px;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 16px;
+      padding: 12px 20px;
+      z-index: 99;
+      background: rgba(40, 46, 64, .55);
+      backdrop-filter: blur(24px);
+      border: 1px solid rgba(255, 255, 255, .25);
+      border-radius: 32px;
+    }
+
+    .app {
+      width: 64px;
+      height: 64px;
+      border-radius: 50%;
+      border: 0;
+      cursor: pointer;
+      font-size: 28px;
+      color: #fff;
+      transition: transform .15s;
+    }
+
+    .app:hover {
+      transform: scale(1.18) translateY(-6px);
+    }
+
+    #hint {
+      position: fixed;
+      top: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      color: #fff;
+      opacity: .75;
+      font-size: 13px;
+      background: rgba(0, 0, 0, .45);
+      padding: 6px 16px;
+      border-radius: 999px;
+      z-index: 99;
+      pointer-events: none;
+      white-space: nowrap;
+    }
+
+    #camBtn {
+      position: fixed;
+      top: 12px;
+      right: 14px;
+      z-index: 99;
+      background: rgba(0, 0, 0, .55);
+      font-size: 15px;
+    }
+
+    #recenterBtn {
+      position: fixed;
+      top: 58px;
+      right: 14px;
+      z-index: 99;
+      background: rgba(0, 0, 0, .55);
+      font-size: 14px;
+    }
+
+    #hud {
+      position: fixed;
+      left: 14px;
+      bottom: 14px;
+      z-index: 99;
+      color: #fff;
+      font-size: 13px;
+      line-height: 1.6;
+      background: rgba(0, 0, 0, .5);
+      padding: 8px 14px;
+      border-radius: 14px;
+      pointer-events: none;
+      display: none;
+    }
+
+    body.cam #hud {
+      display: block;
+    }
+
+    #toast {
+      position: fixed;
+      top: 60px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 300;
+      color: #fff;
+      background: rgba(0, 0, 0, .6);
+      padding: 8px 18px;
+      border-radius: 999px;
+      font-size: 15px;
+      opacity: 0;
+      transition: opacity .25s;
+      pointer-events: none;
+    }
+
+
+    .resizeHandle {
+      position: absolute;
+      right: 5px;
+      bottom: 5px;
+      width: 23px;
+      height: 23px;
+      z-index: 8;
+      border-radius: 7px;
+      background: linear-gradient(135deg, transparent 42%, rgba(255,255,255,.28) 43%, rgba(255,255,255,.28) 52%, transparent 53%);
+      cursor: nwse-resize;
+      touch-action: none;
+    }
+
+    .customText {
+      width: calc(100% - 24px);
+      height: calc(100% - 24px);
+      min-height: 90px;
+      margin: 12px;
+      padding: 14px;
+      resize: none;
+      border: 1px solid rgba(255,255,255,.15);
+      border-radius: 14px;
+      color: #fff;
+      background: rgba(5,10,22,.28);
+      outline: none;
+      font: 15px/1.5 system-ui, sans-serif;
+    }
+
+    #pinBtn, #arBtn {
+      position: fixed;
+      right: 14px;
+      z-index: 99;
+      background: rgba(0,0,0,.58);
+      font-size: 14px;
+    }
+    #pinBtn { top: 104px; }
+    #arBtn { top: 150px; }
+
+    #statusBar {
+      position: fixed;
+      top: 12px;
+      left: 14px;
+      z-index: 99;
+      max-width: min(48vw, 360px);
+      padding: 7px 11px;
+      border: 1px solid rgba(255,255,255,.14);
+      border-radius: 12px;
+      color: rgba(255,255,255,.88);
+      background: rgba(0,0,0,.42);
+      backdrop-filter: blur(16px);
+      font-size: 11px;
+      letter-spacing: .04em;
+      pointer-events: none;
+    }
+
+    #hud { max-width: min(72vw, 430px); }
+    .app:focus-visible, .go:focus-visible, .key:focus-visible {
+      outline: 2px solid #72d7ff;
+      outline-offset: 3px;
+    }
+    button { -webkit-tap-highlight-color: transparent; }
+
+    /* ---- WebXR immersive AR layer ---- */
+    #xrCanvas { position: fixed; inset: 0; width: 100%; height: 100%; display: none; z-index: 2; touch-action: none; }
+    #xrToolbar { display: none; position: fixed; z-index: 10000; top: 10px; left: 10px; right: 10px; color: #fff; pointer-events: none; font-size: 13px; }
+    .xrTopline, .xrActions, #xrHelp { pointer-events: auto; backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); background: rgba(7,12,25,.78); border: 1px solid rgba(160,195,255,.22); box-shadow: 0 8px 30px rgba(0,0,0,.26); }
+    .xrTopline { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-radius: 16px 16px 0 0; }
+    .xrTopline strong { letter-spacing: .08em; font-size: 12px; }
+    .xrTopline strong span { color: #7bdfff; }
+    #xrStatus { color: #b8d6e8; font-size: 11px; text-align: right; }
+    .xrActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px; border-top: 0; border-radius: 0 0 16px 16px; }
+    .xrActions select, .xrButton { min-height: 38px; border: 1px solid rgba(255,255,255,.22); border-radius: 11px; padding: 8px 11px; color: #fff; background: rgba(255,255,255,.11); font: 600 12px system-ui,sans-serif; }
+    .xrActions select { flex: 1 1 135px; min-width: 120px; color-scheme: dark; }
+    .xrButton { cursor: pointer; }
+    .xrButton.primary { background: rgba(0,174,220,.3); border-color: rgba(95,220,255,.6); }
+    .xrButton.danger { background: rgba(230,65,82,.25); border-color: rgba(255,110,125,.45); }
+    .xrButton:disabled { opacity: .38; cursor: not-allowed; }
+    #xrHelp { display: inline-block; margin-top: 8px; max-width: min(520px, 94vw); padding: 8px 12px; border-radius: 12px; color: rgba(255,255,255,.8); font-size: 11px; }
+    body.xrActive { background: transparent; }
+    body.xrActive #xrCanvas { display: block; }
+    body.xrActive #xrToolbar { display: block; }
+    body.xrActive #view, body.xrActive #cam, body.xrActive #dock, body.xrActive #hint,
+    body.xrActive #camBtn, body.xrActive #recenterBtn, body.xrActive #pinBtn,
+    body.xrActive #arBtn, body.xrActive #statusBar, body.xrActive #hud { display: none !important; }
+    body.xrActive #toast { top: auto; bottom: 18px; }
+
+    @media (max-width: 700px) {
+      #xrToolbar { top: 6px; left: 6px; right: 6px; }
+      .xrTopline { padding: 8px 10px; }
+      .xrTopline strong { font-size: 10px; }
+      #xrStatus { max-width: 45%; font-size: 10px; }
+      .xrActions { gap: 6px; padding: 7px; }
+      .xrActions select, .xrButton { min-height: 35px; padding: 7px 8px; font-size: 11px; }
+      #xrHelp { font-size: 10px; margin-top: 6px; }
+    }
+
+    @media (max-width: 700px) {
+      #hint { top: auto; bottom: 104px; max-width: calc(100vw - 24px); white-space: normal; text-align: center; font-size: 11px; }
+      #dock { bottom: 12px; gap: 7px; padding: 8px 10px; max-width: calc(100vw - 16px); }
+      .app { width: 42px; height: 42px; font-size: 20px; }
+      .win { max-width: 88vw; max-height: 66vh; min-width: 0; border-radius: 18px; }
+      .bar { padding: 9px 12px; }
+      .clock { font-size: 42px; }
+      #hud { left: 8px; bottom: 70px; font-size: 11px; }
+      #camBtn, #recenterBtn, #pinBtn, #arBtn { right: 8px; font-size: 11px; padding: 7px 10px; }
+      #recenterBtn { top: 49px; }
+      #pinBtn { top: 88px; }
+      #arBtn { top: 127px; }
+      #statusBar { top: 8px; left: 8px; max-width: 46vw; font-size: 9px; padding: 6px 8px; }
+      #hud { max-width: 74vw; }
+    }
+  </style>
+
+  <style id="spatial-ui">
+    :root{--glass:linear-gradient(145deg,rgba(255,255,255,.2),rgba(255,255,255,.07)),rgba(70,76,88,.42);--rim:inset 0 1px 0 rgba(255,255,255,.45),inset 0 0 0 1px rgba(255,255,255,.14);--ease:cubic-bezier(.2,.8,.2,1)}
+    html,body{font-family:-apple-system,system-ui,'Segoe UI',sans-serif}
+    #view{background:linear-gradient(#6f8199 0,#a99f9b 52%,#4b4a50 62%,#1c1d22)}
+    #shade{position:absolute;inset:0;background:#02030a;opacity:0;pointer-events:none;transition:opacity .5s var(--ease)}
+    .win,body.cam .win,#dock,#cc,#home button span,.xrButton,#toast{background:var(--glass);backdrop-filter:blur(26px) saturate(1.7);-webkit-backdrop-filter:blur(26px) saturate(1.7);border:0;box-shadow:var(--rim),0 24px 60px rgba(0,0,0,.35)}
+    .win{border-radius:36px;transition:opacity .35s var(--ease),box-shadow .35s var(--ease)}
+    .win:not(.hidden){animation:open .45s var(--ease)}
+    @keyframes open{from{opacity:0;filter:blur(14px)}}
+    .win.back{opacity:.78}
+    .win.hot{box-shadow:var(--rim),0 30px 80px rgba(0,0,0,.45),0 0 40px rgba(255,255,255,.28)}
+    .win::after{content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;background:radial-gradient(220px circle at var(--mx,50%) var(--my,-300px),rgba(255,255,255,.13),transparent 70%)}
+    .win .bar{order:2;position:relative;justify-content:center;background:none;border:0;min-height:48px;touch-action:none}
+    .win .bar::after{content:"";position:absolute;bottom:7px;left:50%;width:120px;height:5px;margin-left:-60px;border-radius:9px;background:rgba(255,255,255,.55);transition:.25s var(--ease)}
+    .win .bar:hover::after,.win .bar:active::after{width:170px;margin-left:-85px;background:#fff}
+    .win .x{position:absolute;left:18px;top:9px;width:30px;height:30px;border-radius:50%;border:0;background:rgba(255,255,255,.2)}
+    .win .x::before{content:"×";color:#fff;font-size:20px;line-height:30px}
+    .win input{border-radius:99px;background:rgba(0,0,0,.25);border:0;color:#fff}
+    button.go{border-radius:99px;border:0;background:rgba(255,255,255,.18);color:#fff;transition:transform .25s var(--ease),background .25s}
+    button.go:hover{background:rgba(255,255,255,.34)}
+    #dock{border-radius:99px;gap:12px}
+    .app{border-radius:50%;box-shadow:inset 0 1px 1px rgba(255,255,255,.6);transition:transform .3s var(--ease),filter .3s}
+    .app:hover{transform:translateY(-6px) scale(1.14);filter:brightness(1.15)}
+    button:active{transform:scale(.93)!important}
+    #home{position:fixed;inset:0;z-index:200;display:flex;flex-wrap:wrap;align-content:center;justify-content:center;gap:28px;padding:10vh max(16px,calc(50% - 230px));opacity:0;visibility:hidden;transform:scale(1.12);transition:.45s var(--ease);background:rgba(10,12,20,.25)}
+    #home.open{opacity:1;visibility:visible;transform:none}
+    #home button{width:104px;border:0;background:none;color:#fff;font:600 13px inherit;cursor:pointer}
+    #home button span{display:grid;place-items:center;width:88px;height:88px;margin:0 auto 8px;border-radius:50%;font-size:38px;transition:transform .3s var(--ease)}
+    #home button:hover span{transform:translateY(-6px) scale(1.1)}
+    #home button:nth-child(n+4):nth-child(-n+5){margin-top:-6px}
+    #orbs{position:fixed;z-index:201;left:10px;top:50%;translate:0 -50%;display:grid;gap:10px}
+    #orbs button{width:44px;height:44px;border-radius:50%;border:0;color:#fff;font-size:20px;background:rgba(60,66,80,.6);backdrop-filter:blur(20px);box-shadow:var(--rim)}
+    #cc{position:fixed;z-index:202;left:64px;top:50%;translate:0 -50%;width:min(260px,calc(100vw - 80px));max-height:92vh;overflow:auto;display:grid;gap:10px;padding:16px;border-radius:30px;color:#fff;font-size:13px}
+    #cc[hidden]{display:none}
+    #cc .go{position:static;width:100%;padding:11px}
+    .xrButton{border-radius:99px}
+    body.xrActive #home,body.xrActive #orbs,body.xrActive #cc{display:none}
+    @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+    body:has(#home.open) #dock,body:has(#home.open) #hint,body:has(#home.open) .win{visibility:hidden}
+    @media(max-height:520px){#home{gap:12px 28px;padding-top:0;padding-bottom:0}#home button span{width:72px;height:72px;font-size:32px}}
+  </style>
+</head>
+
+<body>
+  <canvas id="xrCanvas" aria-hidden="true"></canvas>
+  <video id="cam" playsinline muted autoplay></video>
+  <div id="hint">Move your phone to look · C to recenter · Open apps from the dock
+  </div>
+  <div id="statusBar">NEXUS VISION · INITIALIZING</div>
+  <button class="go" id="camBtn">📷 Start camera</button>
+  <button class="go" id="recenterBtn">🎯 Recenter</button>
+  <button class="go" id="pinBtn">＋ Pin screen here</button>
+  <button class="go" id="arBtn">◎ Enter real AR</button>
+  <div id="hud"></div>
+  <div id="toast"></div>
+
+  <div id="view">
+    <div id="bg"></div>
+    <div id="world">
+      <div class="floor" id="floor"></div>
+
+      <div class="win hidden" id="yt" data-t="14" data-y="-20" style="width:880px;height:560px">
+        <div class="bar"><button class="x"></button>
+          <div class="title">YouTube</div>
+        </div>
+        <div class="body">
+          <div class="row"><input id="ytin" placeholder="Search YouTube or paste a link"><button class="go"
+              id="ytgo">Search</button></div>
+          <div class="results" id="ytres" style="display:none;flex:1"></div>
+          <iframe id="ytframe" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen
+            src="https://www.youtube-nocookie.com/embed/jNQXAC9IVRw?enablejsapi=1"></iframe>
+        </div>
+      </div>
+
+      <div class="win hidden" id="br" data-t="-34" data-y="0" style="width:820px;height:560px">
+        <div class="bar"><button class="x"></button>
+          <div class="title">Browser</div>
+        </div>
+        <div class="body">
+          <div class="row"><input id="brin" placeholder="Web address (try en.m.wikipedia.org)">
+            <button class="go" id="brgo">Go</button><button class="go" id="brtab">New tab</button>
+          </div>
+          <div class="note">Google and some sites block windows. Use "New tab" for those.</div>
+          <iframe id="brframe" src="https://en.m.wikipedia.org"></iframe>
+        </div>
+      </div>
+
+      <div class="win hidden" id="se" data-t="48" data-y="40" style="width:520px;height:520px">
+        <div class="bar"><button class="x"></button>
+          <div class="title">Search</div>
+        </div>
+        <div class="body">
+          <div class="row"><input id="sein" placeholder="Search anything..."><button class="go"
+              id="sego">Search</button></div>
+          <div class="row"><button class="go" id="google">Search on real Google</button></div>
+          <div class="note">Results are from Wikipedia. Click one to open it in the Browser.</div>
+          <div class="results" id="res"></div>
+        </div>
+      </div>
+
+      <div class="win hidden" id="ck" data-t="-62" data-y="-170" style="width:360px;height:190px">
+        <div class="bar"><button class="x"></button>
+          <div class="title">Clock</div>
+        </div>
+        <div class="body">
+          <div class="clock" id="time"></div>
+        </div>
+      </div>
+
+      <div class="win hidden" id="nt" data-t="-72" data-y="110" style="width:340px;height:300px">
+        <div class="bar"><button class="x"></button>
+          <div class="title">Notes</div>
+        </div>
+        <div class="body"><textarea placeholder="Type your notes..."></textarea></div>
+      </div>
+
+      <div class="win hidden" id="kb" data-t="-6" data-y="400" style="width:860px;height:370px">
+        <div class="bar"><button class="x"></button>
+          <div class="title">Keyboard</div>
+        </div>
+        <div class="body">
+          <div class="kbd" id="kbd"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="dock">
+    <button class="app" aria-label="Open YouTube" title="YouTube" style="background:#ff0033" data-open="yt">▶</button>
+    <button class="app" aria-label="Open Browser" title="Browser" style="background:#2b7de9" data-open="br">🌐</button>
+    <button class="app" aria-label="Open Search" title="Search" style="background:#4285f4" data-open="se">🔍</button>
+    <button class="app" aria-label="Open Clock" title="Clock" style="background:#34a853" data-open="ck">🕒</button>
+    <button class="app" aria-label="Open Notes" title="Notes" style="background:#f5a623" data-open="nt">📝</button>
+    <button class="app" aria-label="Open Keyboard" title="Keyboard" style="background:#8e5cf7" data-open="kb">⌨️</button>
+  </div>
+
+  <section id="xrToolbar" aria-hidden="true" aria-label="Spatial AR controls">
+    <div class="xrTopline">
+      <strong>NEXUS VISION <span>· REAL ROOM AR</span></strong>
+      <span id="xrStatus">Point at a surface</span>
+    </div>
+    <div class="xrActions">
+      <select id="xrAppChoice" aria-label="Choose screen to place">
+        <option value="browser">Browser screen</option>
+        <option value="youtube">YouTube screen</option>
+        <option value="search">Search screen</option>
+        <option value="clock">Clock</option>
+        <option value="notes">Notes</option>
+        <option value="keyboard">Keyboard</option>
+        <option value="custom">NEXUS panel</option>
+      </select>
+      <button class="xrButton primary" id="xrPin">＋ Place screen</button>
+      <button class="xrButton" id="xrMove" disabled>↔ Move selected</button>
+      <button class="xrButton" id="xrDelete" disabled>× Remove</button>
+      <button class="xrButton" id="xrOpen" disabled>↗ Open app</button>
+      <button class="xrButton danger" id="xrExit">Exit AR</button>
+    </div>
+    <div id="xrHelp">Move the phone slowly to map the room. Aim the reticle at a surface, then place a screen.</div>
+  </section>
+
+  <script>
+    'use strict';
+
+    const $ = (id) => document.getElementById(id);
+    const view = $('view'), world = $('world'), bg = $('bg'), video = $('cam');
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const angleDelta = (a, b) => ((a - b + 540) % 360) - 180;
+    const STORE_KEY = 'nexus-vision-layout-v3';
+    const NOTE_KEY = 'nexus-vision-notes-v1';
+    const R = 700;
+
+    let savedState = {};
+    try { savedState = JSON.parse(localStorage.getItem(STORE_KEY) || '{}') || {}; } catch (_) { savedState = {}; }
+
+    // Adaptive smoothing reduces sensor jitter while preserving faster head turns.
+    class OneEuro {
+      constructor(minCutoff = 1.15, beta = 0.025, dCutoff = 1) {
+        Object.assign(this, { minCutoff, beta, dCutoff });
+        this.reset();
+      }
+      reset() { this.t = null; this.x = 0; this.dx = 0; }
+      alpha(cutoff, dt) {
+        const tau = 1 / (2 * Math.PI * cutoff);
+        return 1 / (1 + tau / dt);
+      }
+      filter(value, time) {
+        if (this.t === null) { this.t = time; this.x = value; this.dx = 0; return value; }
+        const dt = Math.max(0.001, Math.min(0.1, time - this.t));
+        this.t = time;
+        const dx = (value - this.x) / dt;
+        this.dx += this.alpha(this.dCutoff, dt) * (dx - this.dx);
+        this.x += this.alpha(this.minCutoff + this.beta * Math.abs(this.dx), dt) * (value - this.x);
+        return this.x;
+      }
+    }
+
+    const S = { yaw: 0, pitch: 0, zoom: 150, headX: 0 };
+    const C = { ...S };
+    let wins = [];
+    const IMU = { alpha: null, beta: null, gamma: null, base: null, ok: false, listening: false, permission: 'unknown' };
+    const filters = { alpha: new OneEuro(), beta: new OneEuro(), gamma: new OneEuro() };
+    let cameraStream = null;
+    let toastTimer = 0;
+    let lastRender = performance.now();
+
+    function toast(message, duration = 1900) {
+      const el = $('toast');
+      el.textContent = message;
+      el.style.opacity = '1';
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.style.opacity = '0'; }, duration);
+    }
+
+    function saveLayout() {
+      const state = { version: 3, windows: {} };
+      for (const w of wins) {
+        if (!w.id || !w.tgt) continue;
+        const item = {
+          t: w.tgt.t, y: w.tgt.y, r: w.tgt.r, s: w.tgt.s,
+          width: parseFloat(w.style.width) || w.baseWidth || 420,
+          height: parseFloat(w.style.height) || w.baseHeight || 300,
+          hidden: w.classList.contains('hidden'), custom: w.dataset.custom === 'true'
+        };
+        if (item.custom) {
+          item.title = w.querySelector('.title')?.textContent || 'Pinned screen';
+          item.text = w.querySelector('.customText')?.value || '';
+        }
+        state.windows[w.id] = item;
+      }
+      try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (_) { toast('Storage is full; layout could not be saved.'); }
+    }
+
+    function sizeWindow(w) {
+      const rect = w.getBoundingClientRect();
+      const width = rect.width || parseFloat(w.style.width) || 420;
+      const height = rect.height || parseFloat(w.style.height) || 300;
+      w.style.marginLeft = (-width / 2) + 'px';
+      w.style.marginTop = (-height / 2) + 'px';
+    }
+
+    function bringFront(w) {
+      const depths = wins.filter(o => o !== w && !o.classList.contains('hidden')).map(o => o.tgt.r);
+      const nearest = depths.length ? Math.min(...depths) : Infinity;
+      if (w.tgt.r >= nearest) w.tgt.r = Math.max(330, nearest - 35);
+      saveLayout();
+    }
+
+    function freezeFrames(on) {
+      document.querySelectorAll('iframe').forEach(f => f.style.pointerEvents = on ? 'none' : '');
+    }
+
+    function addResizeHandle(w) {
+      const handle = document.createElement('div');
+      handle.className = 'resizeHandle';
+      handle.setAttribute('aria-label', 'Resize window');
+      w.appendChild(handle);
+      handle.addEventListener('pointerdown', (event) => {
+        event.preventDefault(); event.stopPropagation();
+        const startX = event.clientX, startY = event.clientY;
+        const startW = w.getBoundingClientRect().width, startH = w.getBoundingClientRect().height;
+        handle.setPointerCapture?.(event.pointerId);
+        const move = (ev) => {
+          const nextW = clamp(startW + ev.clientX - startX, 240, Math.min(1400, innerWidth * 1.8));
+          const nextH = clamp(startH + ev.clientY - startY, 150, Math.min(1000, innerHeight * 1.5));
+          w.style.width = nextW + 'px'; w.style.height = nextH + 'px';
+          sizeWindow(w);
+        };
+        const end = () => {
+          removeEventListener('pointermove', move); removeEventListener('pointerup', end);
+          removeEventListener('pointercancel', end); freezeFrames(false); saveLayout();
+        };
+        freezeFrames(true);
+        addEventListener('pointermove', move); addEventListener('pointerup', end, { once: true });
+        addEventListener('pointercancel', end, { once: true });
+      });
+    }
+
+    function registerWindow(w, isNew = false) {
+      if (!w.id) w.id = w.getAttribute('id') || ('window-' + Math.random().toString(36).slice(2));
+      const defaultT = Number(w.dataset.t || 0);
+      const defaultY = Number(w.dataset.y || 0);
+      const state = savedState.windows?.[w.id];
+      w.tgt = {
+        t: state?.t ?? defaultT, y: state?.y ?? defaultY,
+        r: state?.r ?? R, s: state?.s ?? 1
+      };
+      w.cur = { ...w.tgt };
+      w.baseWidth = parseFloat(w.style.width) || 420;
+      w.baseHeight = parseFloat(w.style.height) || 300;
+      if (state?.width) w.style.width = state.width + 'px';
+      if (state?.height) w.style.height = state.height + 'px';
+      if (state?.hidden !== undefined) w.classList.toggle('hidden', state.hidden);
+      sizeWindow(w);
+      w.querySelector('.x')?.addEventListener('click', (event) => {
+        event.stopPropagation(); w.classList.add('hidden'); saveLayout();
+      });
+      w.addEventListener('pointerdown', () => bringFront(w), { passive: true });
+      const bar = w.querySelector('.bar');
+      if (bar) {
+        bar.addEventListener('pointerdown', (event) => {
+          if (event.target.closest('.x')) return;
+          event.preventDefault(); event.stopPropagation();
+          const startX = event.clientX, startY = event.clientY;
+          const initialT = w.tgt.t, initialY = w.tgt.y;
+          bar.setPointerCapture?.(event.pointerId);
+          freezeFrames(true);
+          const move = (ev) => {
+            w.tgt.t = initialT - (ev.clientX - startX) * 0.11;
+            w.tgt.y = initialY + (ev.clientY - startY) * 1.0;
+          };
+          const end = () => {
+            removeEventListener('pointermove', move); removeEventListener('pointerup', end);
+            removeEventListener('pointercancel', end); freezeFrames(false); saveLayout();
+          };
+          addEventListener('pointermove', move); addEventListener('pointerup', end, { once: true });
+          addEventListener('pointercancel', end, { once: true });
+        });
+      }
+      addResizeHandle(w);
+      if (!wins.includes(w)) wins.push(w);
+      if (isNew) saveLayout();
+    }
+
+    // Restore the original app windows and saved positions.
+    document.querySelectorAll('.win').forEach(w => registerWindow(w));
+    document.querySelectorAll('[data-open]').forEach(button => {
+      button.addEventListener('click', () => {
+        const w = $(button.dataset.open);
+        w.classList.toggle('hidden', !w.classList.contains('hidden'));
+        if (!w.classList.contains('hidden')) bringFront(w);
+        saveLayout();
+      });
+    });
+
+    // Create a persistent spatial memo/screen at the direction currently being viewed.
+    function pinScreen() {
+      const title = (prompt('Name this pinned screen:', 'New spatial screen') || '').trim();
+      if (!title) return;
+      const text = prompt('Add a note or description (you can edit it later):', 'Pinned in my NEXUS virtual room.') ?? '';
+      const id = 'pin-' + Date.now();
+      const w = document.createElement('section');
+      w.className = 'win'; w.id = id; w.dataset.custom = 'true';
+      w.style.width = '420px'; w.style.height = '300px';
+      const distance = 650;
+      const radians = S.pitch * Math.PI / 180;
+      w.innerHTML = '<div class="bar"><button class="x" aria-label="Close"></button><div class="title"></div></div><div class="body"><textarea class="customText" spellcheck="false"></textarea></div>';
+      w.querySelector('.title').textContent = title;
+      w.querySelector('.customText').value = text;
+      w.querySelector('.customText').addEventListener('input', saveLayout);
+      world.appendChild(w);
+      // This pin is fixed in the virtual room coordinate frame, not a physical-room AR anchor.
+      w.dataset.t = String(-S.yaw);
+      w.dataset.y = String(-distance * Math.sin(radians));
+      registerWindow(w, true);
+      bringFront(w);
+      toast('Pinned to your virtual room.');
+    }
+    $('pinBtn').addEventListener('click', pinScreen);
+
+    function look(deltaYaw, deltaPitch) {
+      S.yaw = clamp(S.yaw + deltaYaw, -170, 170);
+      S.pitch = clamp(S.pitch + deltaPitch, -60, 60);
+    }
+
+    function render(now) {
+      requestAnimationFrame(render);
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastRender) / 1000));
+      lastRender = now;
+      const k = 1 - Math.exp(-dt * 11);
+      const k2 = 1 - Math.exp(-dt * 13);
+      S.zoom = clamp(S.zoom, -250, 420);
+      for (const key of Object.keys(S)) C[key] += (S[key] - C[key]) * k;
+      world.style.transform = `translateZ(${C.zoom}px) rotateX(${C.pitch}deg) rotateY(${C.yaw}deg)`;
+      view.style.perspectiveOrigin = `${50 + C.headX * 55}% ${50 + C.headX * 8}%`;
+      bg.style.backgroundPosition = `${-C.yaw * 14 - C.headX * 75}px ${C.pitch * 5}px`;
+      for (const w of wins) {
+        if (w.classList.contains('hidden')) continue;
+        const c = w.cur, t = w.tgt;
+        for (const prop of ['t', 'y', 'r', 's']) c[prop] += (t[prop] - c[prop]) * k2;
+        w.style.transform = `rotateY(${c.t}deg) translate3d(0px, ${c.y}px, ${-c.r}px) scale(${c.s})`;
+      }
+    }
+    requestAnimationFrame(render);
+
+    // Fallback environment controls for desktop testing and devices without motion sensors.
+    view.addEventListener('pointerdown', (event) => {
+      if (event.target.closest('.win') || event.target.closest('button')) return;
+      const startX = event.clientX, startY = event.clientY;
+      const startYaw = S.yaw, startPitch = S.pitch;
+      view.classList.add('drag');
+      view.setPointerCapture?.(event.pointerId);
+      const move = (ev) => {
+        S.yaw = clamp(startYaw - (ev.clientX - startX) * 0.16, -170, 170);
+        S.pitch = clamp(startPitch + (ev.clientY - startY) * 0.13, -60, 60);
+      };
+      const end = () => {
+        view.classList.remove('drag'); removeEventListener('pointermove', move);
+        removeEventListener('pointerup', end); removeEventListener('pointercancel', end);
+      };
+      addEventListener('pointermove', move); addEventListener('pointerup', end, { once: true });
+      addEventListener('pointercancel', end, { once: true });
+    });
+    view.addEventListener('wheel', (event) => { S.zoom = clamp(S.zoom - event.deltaY * 0.35, -250, 420); }, { passive: true });
+    addEventListener('keydown', (event) => {
+      if (['INPUT', 'TEXTAREA'].includes(event.target.tagName)) return;
+      const key = event.key.toLowerCase();
+      if (key === 'arrowleft' || key === 'a') look(-3, 0);
+      if (key === 'arrowright' || key === 'd') look(3, 0);
+      if (key === 'arrowup') look(0, -3);
+      if (key === 'arrowdown') look(0, 3);
+      if (key === 'w') S.zoom = clamp(S.zoom + 35, -250, 420);
+      if (key === 's') S.zoom = clamp(S.zoom - 35, -250, 420);
+      if (key === 'c') recenter();
+      if (key === 'p') pinScreen();
+    });
+
+    // Room background fallback.
+    const probe = new Image();
+    probe.onerror = () => { $('floor').style.display = 'block'; };
+    probe.src = 'room.jpg';
+
+    // YouTube: no exposed API key. Direct video links embed; text searches open YouTube results.
+    let ytPlaying = false;
+    function ytId(value) {
+      const match = value.trim().match(/(?:v=|youtu\.be\/|embed\/|shorts\/)([\w-]{11})/);
+      return match ? match[1] : (/^[\w-]{11}$/.test(value.trim()) ? value.trim() : null);
+    }
+    function playId(id) {
+      $('ytres').style.display = 'none'; $('ytframe').style.display = '';
+      $('ytframe').src = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(id) + '?autoplay=1&enablejsapi=1';
+      ytPlaying = true;
+    }
+    function playYT() {
+      const query = $('ytin').value.trim(); if (!query) return;
+      const id = ytId(query);
+      if (id) playId(id);
+      else window.open('https://www.youtube.com/results?search_query=' + encodeURIComponent(query), '_blank', 'noopener');
+    }
+    $('ytgo').addEventListener('click', playYT);
+    $('ytin').addEventListener('keydown', e => { if (e.key === 'Enter') playYT(); });
+
+    // Browser and search tools.
+    const normalizeUrl = (value) => {
+      const trimmed = value.trim();
+      if (!trimmed) return 'https://en.m.wikipedia.org';
+      if (/^(https?:\/\/|about:)/i.test(trimmed)) return trimmed;
+      return 'https://' + trimmed;
+    };
+    function goBrowser(value) { $('brin').value = value; $('brframe').src = normalizeUrl(value); }
+    $('brgo').addEventListener('click', () => goBrowser($('brin').value));
+    $('brin').addEventListener('keydown', e => { if (e.key === 'Enter') goBrowser($('brin').value); });
+    $('brtab').addEventListener('click', () => window.open(normalizeUrl($('brin').value || 'google.com'), '_blank', 'noopener'));
+
+    async function doSearch() {
+      const query = $('sein').value.trim(); if (!query) return;
+      $('res').textContent = 'Searching…';
+      try {
+        const response = await fetch('https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*&srlimit=6&srsearch=' + encodeURIComponent(query));
+        if (!response.ok) throw new Error('Search service returned ' + response.status);
+        const data = await response.json(); $('res').textContent = '';
+        for (const item of (data.query?.search || [])) {
+          const card = document.createElement('div'); card.className = 'card';
+          const title = document.createElement('b'); title.textContent = item.title;
+          const snippet = document.createElement('span'); snippet.textContent = item.snippet.replace(/<[^>]+>/g, '') + '…';
+          card.append(title, snippet);
+          card.addEventListener('click', () => {
+            $('br').classList.remove('hidden'); bringFront($('br'));
+            goBrowser('en.m.wikipedia.org/wiki/' + encodeURIComponent(item.title.replace(/ /g, '_')));
+          });
+          $('res').appendChild(card);
+        }
+        if (!data.query?.search?.length) $('res').textContent = 'No results found.';
+      } catch (error) { $('res').textContent = 'Search failed. Check your internet connection.'; }
+    }
+    $('sego').addEventListener('click', doSearch);
+    $('sein').addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
+    $('google').addEventListener('click', () => window.open('https://www.google.com/search?q=' + encodeURIComponent($('sein').value.trim()), '_blank', 'noopener'));
+
+    // Local-first notes: stays on this phone/browser.
+    const notes = $('nt').querySelector('textarea');
+    try { notes.value = localStorage.getItem(NOTE_KEY) || ''; } catch (_) {}
+    notes.addEventListener('input', () => {
+      try { localStorage.setItem(NOTE_KEY, notes.value); } catch (_) { toast('Could not save notes.'); }
+    });
+
+    // On-screen keyboard. It writes into the last focused input or textarea.
+    const KROWS = [
+      ['1','2','3','4','5','6','7','8','9','0','⌫'],
+      ['q','w','e','r','t','y','u','i','o','p'],
+      ['a','s','d','f','g','h','j','k','l','⏎'],
+      ['⇧','z','x','c','v','b','n','m',',','.'],
+      ['@','-','_',';',':','/','␣','?','=','&']
+    ];
+    let keyboardTarget = null, shift = false;
+    const keyButtons = [];
+    KROWS.forEach(row => {
+      const rowEl = document.createElement('div'); rowEl.className = 'kr';
+      row.forEach(key => {
+        const button = document.createElement('button');
+        button.className = 'key' + (['⌫','⏎','⇧'].includes(key) ? ' wide' : '') + (key === '␣' ? ' space' : '');
+        button.dataset.key = key; button.textContent = key === '␣' ? 'space' : key;
+        button.addEventListener('pointerdown', event => event.preventDefault());
+        button.addEventListener('click', () => pressKey(key));
+        rowEl.appendChild(button); keyButtons.push(button);
+      });
+      $('kbd').appendChild(rowEl);
+    });
+    function insertText(value) {
+      const target = keyboardTarget; if (!target) return;
+      const start = target.selectionStart ?? target.value.length;
+      const end = target.selectionEnd ?? start;
+      target.setRangeText(value, start, end, 'end');
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    function pressKey(key) {
+      if (!keyboardTarget) { toast('Tap a text field first.'); return; }
+      if (key === '⇧') shift = !shift;
+      else if (key === '⌫') {
+        const start = keyboardTarget.selectionStart, end = keyboardTarget.selectionEnd;
+        if (start !== end) insertText('');
+        else if (start > 0) { keyboardTarget.setRangeText('', start - 1, start, 'end'); keyboardTarget.dispatchEvent(new Event('input', { bubbles: true })); }
+      } else if (key === '⏎') {
+        if (keyboardTarget.tagName === 'TEXTAREA') insertText('\n');
+        else keyboardTarget.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      } else { insertText(key === '␣' ? ' ' : (shift ? key.toUpperCase() : key)); shift = false; }
+      keyButtons.forEach(button => {
+        const k = button.dataset.key;
+        if (/^[a-z]$/.test(k)) button.textContent = shift ? k.toUpperCase() : k;
+        if (k === '⇧') button.classList.toggle('on', shift);
+      });
+      keyboardTarget.focus({ preventScroll: true });
+    }
+    document.addEventListener('focusin', event => {
+      if (!event.target.matches('input, textarea')) return;
+      keyboardTarget = event.target;
+      const keyboard = $('kb');
+      if (keyboard.classList.contains('hidden')) { keyboard.classList.remove('hidden'); bringFront(keyboard); }
+    });
+
+    // Clock.
+    const updateClock = () => { $('time').textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }); };
+    updateClock(); setInterval(updateClock, 1000);
+
+    // IMU tracking: rotational 3DoF only. The camera stream is passthrough, not visual-inertial SLAM.
+    function onOrientation(event) {
+      if (event.alpha == null && event.beta == null && event.gamma == null) return;
+      const now = performance.now() / 1000;
+      const alpha = event.alpha == null ? (IMU.alpha ?? 0) : filters.alpha.filter(event.alpha, now);
+      const beta = event.beta == null ? (IMU.beta ?? 0) : filters.beta.filter(event.beta, now);
+      const gamma = event.gamma == null ? (IMU.gamma ?? 0) : filters.gamma.filter(event.gamma, now);
+      IMU.alpha = alpha; IMU.beta = beta; IMU.gamma = gamma; IMU.ok = true;
+      if (!IMU.base) IMU.base = { alpha, beta, gamma };
+      const yaw = angleDelta(alpha, IMU.base.alpha);
+      const pitch = angleDelta(beta, IMU.base.beta);
+      const roll = angleDelta(gamma, IMU.base.gamma);
+      S.yaw = clamp(-yaw * 0.92, -165, 165);
+      S.pitch = clamp(pitch * 0.78, -58, 58);
+      S.headX = clamp(roll / 180, -0.28, 0.28);
+    }
+
+    async function enableMotion() {
+      if (IMU.listening) return true;
+      try {
+        if (typeof DeviceOrientationEvent === 'undefined') throw new Error('Device orientation is not available in this browser.');
+        if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+          const permission = await DeviceOrientationEvent.requestPermission();
+          IMU.permission = permission;
+          if (permission !== 'granted') throw new Error('Motion permission was not granted.');
+        }
+        addEventListener('deviceorientation', onOrientation, true);
+        IMU.listening = true;
+        return true;
+      } catch (error) {
+        IMU.permission = 'denied';
+        toast('Motion tracking unavailable: ' + error.message, 3000);
+        return false;
+      }
+    }
+
+    async function startCamera() {
+      const button = $('camBtn');
+      if (cameraStream) {
+        cameraStream.getTracks().forEach(track => track.stop());
+        cameraStream = null; video.srcObject = null;
+        document.body.classList.remove('cam');
+        button.textContent = '📷 Start camera';
+        updateStatus(); toast('Camera stopped.'); return;
+      }
+      button.textContent = '⏳ Starting…'; button.disabled = true;
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera access requires a modern browser over HTTPS.');
+        const motionOk = await enableMotion();
+        let stream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } }
+          });
+        } catch (_) {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment' } });
+        }
+        cameraStream = stream; video.srcObject = stream;
+        await video.play(); document.body.classList.add('cam');
+        button.textContent = '⏹ Stop camera';
+        if (!IMU.base && IMU.alpha != null) IMU.base = { alpha: IMU.alpha, beta: IMU.beta, gamma: IMU.gamma };
+        toast(motionOk ? 'Rear camera + head rotation enabled.' : 'Camera enabled; motion sensor unavailable.', 2400);
+      } catch (error) {
+        button.textContent = '📷 Start camera';
+        alert('NEXUS could not start the rear camera.\n\n' + error.message + '\n\nOpen the site over HTTPS (for example, GitHub Pages) and allow camera access.');
+      } finally { button.disabled = false; updateStatus(); }
+    }
+    $('camBtn').addEventListener('click', startCamera);
+
+    function recenter() {
+      if (IMU.ok) IMU.base = { alpha: IMU.alpha, beta: IMU.beta, gamma: IMU.gamma };
+      S.yaw = 0; S.pitch = 0; S.headX = 0;
+      filters.alpha.reset(); filters.beta.reset(); filters.gamma.reset();
+      toast('View recentered.');
+    }
+    $('recenterBtn').addEventListener('click', recenter);
+
+    async function checkRoomAR() {
+      const button = $('arBtn');
+      if (window.NEXUS_XR?.start) {
+        button.disabled = true;
+        try { await window.NEXUS_XR.start(); }
+        finally { button.disabled = false; }
+      } else {
+        toast('The spatial AR engine is still loading. Try again in a moment.', 2600);
+      }
+    }
+    $('arBtn').addEventListener('click', checkRoomAR);
+
+    function updateStatus() {
+      const camera = cameraStream ? 'CAMERA ON' : 'CAMERA OFF';
+      const motion = IMU.ok ? '3DOF TRACKING' : (IMU.listening ? 'SENSOR WAITING' : 'MOTION STANDBY');
+      $('statusBar').textContent = `NEXUS VISION · ${camera} · ${motion}`;
+      $('hud').innerHTML = `Camera: ${camera}<br>Head rotation: ${motion}<br><small>Virtual-room coordinates · no physical 6DoF anchors</small>`;
+    }
+    setInterval(updateStatus, 700); updateStatus();
+
+    // Keep layout centered after viewport or orientation changes.
+    addEventListener('resize', () => wins.forEach(sizeWindow));
+    addEventListener('orientationchange', () => setTimeout(() => wins.forEach(sizeWindow), 250));
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && video.srcObject) video.pause();
+      else if (video.srcObject) video.play().catch(() => {});
+    });
+
+    // Initial app visibility and saved layout state.
+    if (!savedState.windows?.yt) $('yt').classList.remove('hidden');
+    if (!savedState.windows?.br) $('br').classList.remove('hidden');
+    saveLayout();
+  </script>
+
+
+  <script>
+  (() => {
+    const make = (tag, id, html = '') => { const e = document.createElement(tag); e.id = id; e.innerHTML = html; document.body.append(e); return e; };
+    const shade = document.createElement('div'); shade.id = 'shade'; bg.after(shade);
+    const home = make('div', 'home');
+    const orbs = make('div', 'orbs', '<button aria-label="Home" title="Home (H)">⌂</button><button aria-label="Controls" title="Controls">☰</button>');
+    const cc = make('div', 'cc', '<label>Immersion<input id="immerse" type="range" min="0" max="85" value="0" style="width:100%"></label><button class="go" id="tidy">Arrange windows</button>');
+    cc.hidden = true;
+    ['camBtn', 'recenterBtn', 'pinBtn', 'arBtn'].forEach(id => cc.append($(id)));
+    const toggleHome = on => { home.classList.toggle('open', on); cc.hidden = true; };
+    document.querySelectorAll('#dock [data-open]').forEach(d => {
+      const b = document.createElement('button');
+      b.innerHTML = `<span style="background:${d.style.background}">${d.textContent}</span>${d.title}`;
+      b.onclick = () => { if ($(d.dataset.open).classList.contains('hidden')) d.click(); else bringFront($(d.dataset.open)); focusWin($(d.dataset.open)); toggleHome(false); };
+      home.append(b);
+    });
+    home.onclick = e => { if (e.target === home) toggleHome(false); };
+    orbs.children[0].onclick = () => toggleHome(!home.classList.contains('open'));
+    orbs.children[1].onclick = () => { home.classList.remove('open'); cc.hidden = !cc.hidden; };
+    addEventListener('keydown', e => {
+      if (e.target.matches('input,textarea,[contenteditable="true"]')) return;
+      if (e.key.toLowerCase() === 'h') toggleHome(!home.classList.contains('open'));
+      if (e.key === 'Escape') toggleHome(false);
+    });
+    $('immerse').oninput = e => { shade.style.opacity = e.target.value / 100; };
+    $('tidy').onclick = () => {
+      const open = wins.filter(w => !w.classList.contains('hidden'));
+      open.forEach((w, i) => { w.tgt.t = -S.yaw + ((open.length - 1) / 2 - i) * 46; w.tgt.y = 0; w.tgt.r = 820; });
+      saveLayout(); cc.hidden = true;
+    };
+    function focusWin(w) { wins.forEach(o => o.classList.toggle('back', o !== w)); }
+    document.addEventListener('pointerdown', e => { const w = e.target.closest('.win'); if (w) focusWin(w); }, true);
+    document.addEventListener('pointermove', e => {
+      const w = e.target.closest?.('.win'); if (!w) return;
+      w.style.setProperty('--mx', e.offsetX + 'px'); w.style.setProperty('--my', e.offsetY + 'px');
+    }, { passive: true });
+    // Momentum: the room keeps gliding briefly after a swipe.
+    let vx = 0, vy = 0, last = null, glide = 0;
+    view.addEventListener('pointerdown', e => {
+      cancelAnimationFrame(glide);
+      if (e.target.closest('.win,button')) return;
+      last = { x: e.clientX, y: e.clientY, t: e.timeStamp }; vx = vy = 0;
+    });
+    addEventListener('pointermove', e => {
+      if (!last) return;
+      const dt = Math.max(8, e.timeStamp - last.t);
+      vx = (e.clientX - last.x) / dt * 16; vy = (e.clientY - last.y) / dt * 16;
+      last = { x: e.clientX, y: e.clientY, t: e.timeStamp };
+    });
+    addEventListener('pointerup', e => {
+      if (!last) return;
+      if (e.timeStamp - last.t > 80) vx = vy = 0;
+      last = null;
+      (function step() {
+        look(-vx * .16, vy * .13); vx *= .92; vy *= .92;
+        if (Math.abs(vx) + Math.abs(vy) > .3) glide = requestAnimationFrame(step);
+      })();
+    });
+    view.style.touchAction = 'none';
+  })();
+  </script>
+  <script>
+  (() => {
+    const VER = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const MODEL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+    // Synthetic pointers cannot be captured; ignore that error so existing drag code keeps running.
+    const capture = Element.prototype.setPointerCapture;
+    Element.prototype.setPointerCapture = function (id) { try { capture.call(this, id); } catch (_) {} };
+    const btn = document.createElement('button'); btn.className = 'go'; btn.textContent = '✋ Start hand control'; $('cc').append(btn);
+    const dot = document.createElement('div');
+    dot.style.cssText = 'position:fixed;z-index:9999;width:22px;height:22px;margin:-11px;border-radius:50%;border:3px solid #fff;box-shadow:0 0 12px #000;pointer-events:none;display:none';
+    document.body.append(dot);
+    const fx = new OneEuro(1.5, .01), fy = new OneEuro(1.5, .01);
+    let model, on = false, busy = false, pinch = false, target = null, start, x = 0, y = 0, frame = -1;
+    const fire = (el, type) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 99, clientX: x, clientY: y }));
+    const slide = () => {
+      if (target?.type !== 'range') return;
+      const r = target.getBoundingClientRect();
+      target.value = +target.min + clamp((x - r.left) / r.width, 0, 1) * (target.max - target.min);
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    function release(tap) {
+      if (!pinch) return;
+      pinch = false; dot.style.background = '';
+      fire(target, tap ? 'pointerup' : 'pointercancel');
+      if (tap && Math.hypot(x - start.x, y - start.y) < 25) {
+        const el = target.closest('button,input,textarea,[contenteditable="true"],.card') || target;
+        if (el.matches('input,textarea,[contenteditable="true"]')) el.focus(); else el.click?.();
+      }
+    }
+    function loop() {
+      if (!on) return;
+      requestAnimationFrame(loop);
+      if (video.readyState < 2 || video.currentTime === frame) return;
+      frame = video.currentTime;
+      const hand = model.detectForVideo(video, performance.now()).landmarks[0];
+      if (!hand) { release(false); dot.style.display = 'none'; fx.reset(); fy.reset(); return; }
+      const w = video.videoWidth, h = video.videoHeight, s = Math.max(innerWidth / w, innerHeight / h);
+      const tip = hand[8], now = performance.now() / 1000;
+      x = fx.filter(tip.x * w * s - (w * s - innerWidth) / 2, now);
+      y = fy.filter(tip.y * h * s - (h * s - innerHeight) / 2, now);
+      dot.style.display = 'block'; dot.style.left = x + 'px'; dot.style.top = y + 'px';
+      const dist = (a, b) => Math.hypot((hand[a].x - hand[b].x) * w, (hand[a].y - hand[b].y) * h);
+      const gap = dist(4, 8) / dist(0, 9);
+      if (!pinch && gap < .3) {
+        target = document.elementFromPoint(x, y); if (!target) return;
+        pinch = true; start = { x, y }; dot.style.background = '#fff';
+        fire(target, 'pointerdown'); slide();
+      } else if (pinch && gap > .45) release(true);
+      else if (pinch) { fire(target, 'pointermove'); slide(); }
+    }
+    btn.onclick = async () => {
+      if (on) { on = false; release(false); dot.style.display = 'none'; btn.textContent = '✋ Start hand control'; return; }
+      if (busy) return;
+      busy = true; btn.textContent = 'Loading…';
+      try {
+        if (!video.srcObject) await startCamera();
+        if (!video.srcObject) throw new Error('camera not available');
+        if (!model) {
+          const v = await import(VER + '/vision_bundle.mjs');
+          const files = await v.FilesetResolver.forVisionTasks(VER + '/wasm');
+          model = await v.HandLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: MODEL }, runningMode: 'VIDEO', numHands: 1 });
+        }
+        on = true; btn.textContent = '✋ Stop hand control'; toast('Show one hand. Pinch to click or drag.', 4000); loop();
+      } catch (e) { btn.textContent = '✋ Start hand control'; toast('Hand control failed: ' + e.message, 4000); }
+      busy = false;
+    };
+    $('arBtn').addEventListener('click', () => { if (on) btn.click(); }, true);
+  })();
+  </script>
+  <script type="module">
+    import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.1/build/three.module.js';
+
+    (() => {
+      const $ = (id) => document.getElementById(id);
+      const canvas = $('xrCanvas');
+      const body = document.body;
+      const status = $('xrStatus');
+      const toolbar = $('xrToolbar');
+      const PANEL_STORE = 'nexus-vision-ar-panels-v1';
+      let renderer = null, scene = null, camera = null, reticle = null;
+      let session = null, localSpace = null, hitSource = null, lastHit = null;
+      let pendingAction = null, selectedPanel = null, panels = [];
+      let anchorSupport = false, persistentSupport = false, xrReady = false;
+      const raycaster = new THREE.Raycaster();
+      const tempPos = new THREE.Vector3();
+      const tempQuat = new THREE.Quaternion();
+      const tempDir = new THREE.Vector3();
+
+      function say(message, duration = 2200) {
+        const el = $('toast');
+        el.textContent = message;
+        el.style.opacity = '1';
+        clearTimeout(say.timer);
+        say.timer = setTimeout(() => { el.style.opacity = '0'; }, duration);
+      }
+      function setStatus(message) { status.textContent = message; }
+      function setSelection(panel) {
+        selectedPanel = panel || null;
+        for (const item of panels) {
+          item.frame.material.color.set(item === selectedPanel ? 0x46dfff : 0x6f91b7);
+          item.frame.material.emissive?.set(item === selectedPanel ? 0x123c55 : 0x000000);
+          item.group.scale.setScalar(item === selectedPanel ? 1.035 : 1);
+        }
+        $('xrMove').disabled = !selectedPanel;
+        $('xrDelete').disabled = !selectedPanel;
+        $('xrOpen').disabled = !selectedPanel;
+        setStatus(selectedPanel ? `Selected: ${selectedPanel.title}` : (lastHit ? 'Surface found · ready to place' : 'Aim at a surface'));
+      }
+
+      function roundedRect(ctx, x, y, w, h, r) {
+        const rr = Math.min(r, w / 2, h / 2);
+        ctx.beginPath();
+        ctx.moveTo(x + rr, y); ctx.arcTo(x + w, y, x + w, y + h, rr);
+        ctx.arcTo(x + w, y + h, x, y + h, rr); ctx.arcTo(x, y + h, x, y, rr);
+        ctx.arcTo(x, y, x + w, y, rr); ctx.closePath();
+      }
+
+      function panelArtwork(kind, title) {
+        const c = document.createElement('canvas'); c.width = 1024; c.height = 640;
+        const x = c.getContext('2d');
+        const gradient = x.createLinearGradient(0, 0, 1024, 640);
+        gradient.addColorStop(0, '#17243d'); gradient.addColorStop(.55, '#101a2e'); gradient.addColorStop(1, '#080e1b');
+        roundedRect(x, 0, 0, 1024, 640, 34); x.fillStyle = gradient; x.fill();
+        x.strokeStyle = 'rgba(143,210,255,.55)'; x.lineWidth = 3; x.stroke();
+        x.fillStyle = 'rgba(82,204,255,.12)'; roundedRect(x, 20, 20, 984, 64, 18); x.fill();
+        x.fillStyle = '#f3f8ff'; x.font = '600 31px Segoe UI, sans-serif'; x.fillText('NEXUS VISION', 48, 62);
+        x.fillStyle = '#81dfff'; x.font = '22px Segoe UI, sans-serif'; x.fillText(title, 48, 145);
+        x.strokeStyle = 'rgba(255,255,255,.12)'; x.lineWidth = 2; x.beginPath(); x.moveTo(48, 170); x.lineTo(976, 170); x.stroke();
+
+        if (kind === 'youtube') {
+          x.fillStyle = '#e62135'; roundedRect(x, 50, 205, 420, 260, 24); x.fill();
+          x.fillStyle = '#fff'; x.beginPath(); x.moveTo(220, 270); x.lineTo(220, 400); x.lineTo(330, 335); x.closePath(); x.fill();
+          x.fillStyle = '#f7fbff'; x.font = '600 38px Segoe UI, sans-serif'; x.fillText('YouTube', 520, 270);
+          x.fillStyle = '#a9bed8'; x.font = '26px Segoe UI, sans-serif'; x.fillText('Video screen · open YouTube from the home workspace', 520, 320, 420);
+        } else if (kind === 'browser') {
+          x.fillStyle = 'rgba(255,255,255,.09)'; roundedRect(x, 50, 205, 924, 76, 16); x.fill();
+          x.fillStyle = '#8db8d9'; x.font = '24px Segoe UI, sans-serif'; x.fillText('https://', 78, 253);
+          x.fillStyle = '#eff7ff'; x.font = '600 42px Segoe UI, sans-serif'; x.fillText('Your spatial browser', 62, 370);
+          x.fillStyle = '#a9bed8'; x.font = '25px Segoe UI, sans-serif'; x.fillText('Place this panel in your room. Open full webpages in the NEXUS browser app.', 62, 425, 880);
+        } else if (kind === 'search') {
+          x.fillStyle = 'rgba(255,255,255,.1)'; roundedRect(x, 50, 220, 924, 92, 45); x.fill();
+          x.fillStyle = '#d9eaff'; x.font = '28px Segoe UI, sans-serif'; x.fillText('Search the web…', 90, 278);
+          x.fillStyle = '#94b7d5'; x.font = '24px Segoe UI, sans-serif'; x.fillText('Search tools are available from the NEXUS home workspace.', 60, 380);
+        } else if (kind === 'clock') {
+          x.fillStyle = '#f3f8ff'; x.font = '300 112px Segoe UI, sans-serif'; x.fillText(new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}), 60, 360);
+          x.fillStyle = '#9fb7d2'; x.font = '28px Segoe UI, sans-serif'; x.fillText(new Date().toLocaleDateString([], {weekday:'long', day:'numeric', month:'long'}), 66, 425);
+        } else if (kind === 'notes') {
+          let note = ''; try { note = localStorage.getItem('nexus-vision-notes-v1') || ''; } catch (_) {}
+          x.fillStyle = '#dceaff'; x.font = '28px Segoe UI, sans-serif';
+          const lines = (note || 'Your saved NEXUS notes will appear here.').slice(0, 270).match(/.{1,54}(?:\s|$)/g) || [];
+          lines.slice(0, 7).forEach((line, i) => x.fillText(line.trim(), 62, 245 + i * 48));
+        } else if (kind === 'keyboard') {
+          const keys = ['Q','W','E','R','T','Y','U','I','O','P','A','S','D','F','G','H','J','K','L','Z','X','C','V','B','N','M'];
+          keys.forEach((key, i) => { const col = i % 10, row = Math.floor(i / 10); const xx = 60 + col * 90, yy = 220 + row * 95; x.fillStyle = 'rgba(255,255,255,.12)'; roundedRect(x, xx, yy, 72, 70, 12); x.fill(); x.fillStyle = '#fff'; x.font = '26px Segoe UI, sans-serif'; x.fillText(key, xx + 25, yy + 44); });
+        } else {
+          x.fillStyle = '#ecf7ff'; x.font = '600 42px Segoe UI, sans-serif'; x.fillText('Your spatial workspace', 60, 275);
+          x.fillStyle = '#a9bed8'; x.font = '27px Segoe UI, sans-serif'; x.fillText('A virtual panel anchored to a real place in your room.', 60, 340);
+          x.fillText('Use the toolbar to move or remove selected panels.', 60, 395);
+        }
+        x.fillStyle = 'rgba(126,220,255,.8)'; x.font = '18px Segoe UI, sans-serif'; x.fillText('ROOM-ANCHORED PANEL  ·  NEXUS VISION', 50, 600);
+        return c;
+      }
+
+      function makePanel(kind) {
+        const labels = { browser:'Browser', youtube:'YouTube', search:'Search', clock:'Clock', notes:'Notes', keyboard:'Keyboard', custom:'NEXUS Panel' };
+        const title = labels[kind] || 'NEXUS Panel';
+        const art = panelArtwork(kind, title);
+        const texture = new THREE.CanvasTexture(art);
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+        const material = new THREE.MeshBasicMaterial({ map: texture, transparent: true, side: THREE.DoubleSide, toneMapped: false });
+        const screen = new THREE.Mesh(new THREE.PlaneGeometry(1.18, .7375), material);
+        screen.userData.panelTarget = true;
+        const frame = new THREE.Mesh(
+          new THREE.BoxGeometry(1.205, .7625, .018),
+          new THREE.MeshStandardMaterial({ color: 0x6f91b7, metalness: .65, roughness: .26, emissive: 0x000000 })
+        );
+        frame.position.z = -.014;
+        const group = new THREE.Group(); group.add(frame, screen);
+        group.userData.panelTarget = true;
+        scene.add(group);
+        const panel = { kind, title, group, screen, frame, texture, art, anchor: null, persistentHandle: null };
+        panels.push(panel); setSelection(panel);
+        return panel;
+      }
+
+      function placePanelAt(panel, pose, cameraPose = true) {
+        panel.group.position.set(pose.transform.position.x, pose.transform.position.y, pose.transform.position.z);
+        if (cameraPose && renderer) {
+          const xrCamera = renderer.xr.getCamera(camera);
+          xrCamera.getWorldQuaternion(tempQuat);
+          panel.group.quaternion.copy(tempQuat);
+          tempDir.set(0, 0, 1).applyQuaternion(tempQuat);
+          panel.group.position.addScaledVector(tempDir, .012);
+        } else {
+          panel.group.quaternion.set(pose.transform.orientation.x, pose.transform.orientation.y, pose.transform.orientation.z, pose.transform.orientation.w);
+        }
+      }
+
+      function savePersistentHandles() {
+        const data = panels.filter(p => p.persistentHandle).map(p => ({handle:p.persistentHandle, kind:p.kind}));
+        try { localStorage.setItem(PANEL_STORE, JSON.stringify(data)); } catch (_) {}
+      }
+
+      async function attachAnchor(panel, hit, pose) {
+        placePanelAt(panel, pose, true);
+        if (typeof hit?.createAnchor !== 'function') {
+          panel.anchor = null;
+          setStatus('Placed in tracked room space · anchors API unavailable');
+          return;
+        }
+        try {
+          const anchor = await hit.createAnchor();
+          panel.anchor = anchor;
+          anchorSupport = true;
+          if (typeof anchor.requestPersistentHandle === 'function') {
+            try {
+              const handle = await anchor.requestPersistentHandle();
+              panel.persistentHandle = handle; persistentSupport = true; savePersistentHandles();
+              setStatus('Screen anchored · persistent anchors supported');
+            } catch (_) { setStatus('Screen anchored for this AR session'); }
+          } else {
+            setStatus('Screen anchored for this AR session');
+          }
+        } catch (error) {
+          panel.anchor = null;
+          setStatus('Placed in tracked room space · native anchor creation unavailable');
+          console.warn('NEXUS anchor creation:', error);
+        }
+      }
+
+      function deletePanel(panel) {
+        if (!panel) return;
+        try { panel.anchor?.delete?.(); } catch (_) {}
+        scene.remove(panel.group);
+        panel.screen.geometry.dispose(); panel.screen.material.map?.dispose(); panel.screen.material.dispose();
+        panel.frame.geometry.dispose(); panel.frame.material.dispose();
+        panels = panels.filter(p => p !== panel);
+        if (selectedPanel === panel) setSelection(null);
+        savePersistentHandles();
+      }
+
+      async function restorePersistentPanels() {
+        if (typeof session?.restorePersistentAnchor !== 'function') return;
+        let stored = [];
+        try { stored = JSON.parse(localStorage.getItem(PANEL_STORE) || '[]'); } catch (_) {}
+        for (const item of stored) {
+          try {
+            const anchor = await session.restorePersistentAnchor(item.handle);
+            const panel = makePanel(item.kind);
+            panel.anchor = anchor; panel.persistentHandle = item.handle;
+            panel.group.position.set(0, 0, 0);
+            setStatus('Restored a saved room anchor');
+          } catch (error) { console.warn('Could not restore NEXUS room anchor:', error); }
+        }
+      }
+
+      function executePending(hit, pose) {
+        if (!pendingAction || !hit || !pose) return;
+        const action = pendingAction; pendingAction = null;
+        if (action.type === 'place') {
+          const panel = makePanel(action.kind);
+          attachAnchor(panel, hit, pose);
+          say(`${panel.title} placed in the room.`);
+        } else if (action.type === 'move' && action.panel) {
+          const panel = action.panel;
+          try { panel.anchor?.delete?.(); } catch (_) {}
+          panel.anchor = null; panel.persistentHandle = null;
+          attachAnchor(panel, hit, pose);
+          savePersistentHandles();
+          say(`${panel.title} moved to the new position.`);
+        }
+      }
+
+      function onFrame(_time, frame) {
+        if (!frame || !localSpace) return;
+        lastHit = null;
+        if (hitSource) {
+          const results = frame.getHitTestResults(hitSource);
+          if (results.length) {
+            const hit = results[0];
+            const pose = hit.getPose(localSpace);
+            if (pose) {
+              lastHit = { hit, pose };
+              reticle.visible = true;
+              reticle.position.set(pose.transform.position.x, pose.transform.position.y, pose.transform.position.z);
+              reticle.quaternion.set(pose.transform.orientation.x, pose.transform.orientation.y, pose.transform.orientation.z, pose.transform.orientation.w);
+            } else reticle.visible = false;
+          } else reticle.visible = false;
+        }
+        for (const panel of panels) {
+          if (!panel.anchor) continue;
+          const pose = frame.getPose(panel.anchor.anchorSpace, localSpace);
+          if (pose) {
+            // Keep the screen's chosen facing direction fixed; the anchor corrects its world position.
+            panel.group.position.set(pose.transform.position.x, pose.transform.position.y, pose.transform.position.z);
+          }
+        }
+        if (pendingAction && lastHit) executePending(lastHit.hit, lastHit.pose);
+        if (lastHit && !selectedPanel) {
+          const planeCount = frame.detectedPlanes?.size;
+          setStatus(Number.isFinite(planeCount) ? `Surface found · ${planeCount} planes tracked` : 'Surface found · ready to place');
+        }
+        if (!lastHit && !selectedPanel) setStatus('Move slowly and aim at a surface');
+        renderer.render(scene, camera);
+      }
+
+      function onSelect(event) {
+        if (!event.frame || !localSpace) return;
+        const pose = event.frame.getPose(event.inputSource.targetRaySpace, localSpace);
+        if (!pose) return;
+        raycaster.ray.origin.set(pose.transform.position.x, pose.transform.position.y, pose.transform.position.z);
+        tempQuat.set(pose.transform.orientation.x, pose.transform.orientation.y, pose.transform.orientation.z, pose.transform.orientation.w);
+        raycaster.ray.direction.set(0, 0, -1).applyQuaternion(tempQuat).normalize();
+        const targets = panels.map(p => p.screen);
+        const hits = raycaster.intersectObjects(targets, false);
+        if (hits.length) {
+          const panel = panels.find(p => p.screen === hits[0].object);
+          setSelection(panel);
+        } else if (lastHit) {
+          const kind = $('xrAppChoice').value;
+          pendingAction = { type: 'place', kind };
+        }
+      }
+
+      function buildScene() {
+        if (renderer) return;
+        renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+        renderer.setSize(window.innerWidth, window.innerHeight, false);
+        renderer.setClearColor(0x000000, 0);
+        renderer.xr.enabled = true;
+        renderer.xr.setReferenceSpaceType('local');
+        scene = new THREE.Scene();
+        camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, .01, 30);
+        scene.add(new THREE.HemisphereLight(0xffffff, 0x25334b, 1.4));
+        const keyLight = new THREE.DirectionalLight(0xffffff, .7); keyLight.position.set(1, 3, 2); scene.add(keyLight);
+        const ring = new THREE.Mesh(new THREE.RingGeometry(.045, .06, 36), new THREE.MeshBasicMaterial({ color: 0x56e5ff, side: THREE.DoubleSide, depthTest: false }));
+        ring.rotation.x = -Math.PI / 2; ring.renderOrder = 1000; ring.visible = false; reticle = ring; scene.add(reticle);
+        const dot = new THREE.Mesh(new THREE.CircleGeometry(.012, 24), new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false }));
+        dot.position.z = .001; dot.renderOrder = 1001; reticle.add(dot);
+      }
+
+      async function start() {
+        if (session) return;
+        if (!window.isSecureContext) { say('Open this page over HTTPS (GitHub Pages works) to use room AR.', 3500); return; }
+        if (!navigator.xr) { say('This browser does not expose WebXR. Try updated Chrome on Android.', 3500); return; }
+        setStatus('Checking ARCore / WebXR…');
+        let supported = false;
+        try { supported = await navigator.xr.isSessionSupported('immersive-ar'); } catch (_) {}
+        if (!supported) {
+          say('WebXR AR is not available in this browser session. Check Chrome and Google Play Services for AR.', 4000);
+          setStatus('WebXR immersive AR unavailable'); return;
+        }
+        try {
+          buildScene();
+          session = await navigator.xr.requestSession('immersive-ar', {
+            requiredFeatures: ['hit-test'],
+            optionalFeatures: ['anchors', 'dom-overlay', 'plane-detection'],
+            domOverlay: { root: body }
+          });
+          await renderer.xr.setSession(session);
+          localSpace = await session.requestReferenceSpace('local');
+          const viewerSpace = await session.requestReferenceSpace('viewer');
+          hitSource = await session.requestHitTestSource({ space: viewerSpace });
+          anchorSupport = !!(session.enabledFeatures?.includes('anchors'));
+          persistentSupport = typeof session.restorePersistentAnchor === 'function';
+          session.addEventListener('select', onSelect);
+          session.addEventListener('end', finishSession, { once: true });
+          body.classList.add('xrActive'); toolbar.setAttribute('aria-hidden', 'false');
+          xrReady = true;
+          renderer.setAnimationLoop(onFrame);
+          await restorePersistentPanels();
+          setStatus(anchorSupport ? 'ARCore tracking · surface anchors ready' : 'ARCore tracking · session placement ready');
+          say('Room AR started. Scan slowly, then pin a screen.', 2800);
+        } catch (error) {
+          console.error('NEXUS WebXR start failed:', error);
+          try { await session?.end(); } catch (_) {}
+          session = null; body.classList.remove('xrActive'); toolbar.setAttribute('aria-hidden', 'true');
+          say('Could not start room AR: ' + (error?.message || 'unknown error'), 4200);
+          setStatus('AR startup failed');
+        }
+      }
+
+      function finishSession() {
+        if (renderer) renderer.setAnimationLoop(null);
+        try { hitSource?.cancel?.(); } catch (_) {}
+        hitSource = null; localSpace = null; lastHit = null; pendingAction = null; session = null;
+        body.classList.remove('xrActive'); toolbar.setAttribute('aria-hidden', 'true');
+        xrReady = false;
+        // Remove non-persistent objects; persistent anchors are restored the next time AR starts.
+        for (const panel of panels) {
+          panel.screen.geometry.dispose(); panel.screen.material.map?.dispose(); panel.screen.material.dispose();
+          panel.frame.geometry.dispose(); panel.frame.material.dispose();
+        }
+        panels = []; selectedPanel = null;
+        scene?.clear();
+        renderer?.dispose(); renderer = null; scene = null; camera = null; reticle = null;
+        say('Exited room AR.');
+      }
+
+      $('xrPin').addEventListener('click', () => {
+        if (!session) return;
+        pendingAction = { type: 'place', kind: $('xrAppChoice').value };
+        setStatus('Aim at a surface to place the screen');
+      });
+      $('xrMove').addEventListener('click', () => {
+        if (!selectedPanel) return;
+        pendingAction = { type: 'move', panel: selectedPanel };
+        setStatus('Aim at the new location, then wait for the screen to move');
+      });
+      $('xrDelete').addEventListener('click', () => deletePanel(selectedPanel));
+      $('xrOpen').addEventListener('click', async () => {
+        if (!selectedPanel) return;
+        const selectedTitle = selectedPanel.title;
+        const windowId = ({browser:'br', youtube:'yt', search:'se', clock:'ck', notes:'nt', keyboard:'kb'})[selectedPanel.kind];
+        const win = windowId ? document.getElementById(windowId) : null;
+        if (!win) { say('This panel is a NEXUS spatial workspace card.'); return; }
+        try { await session?.end(); } catch (_) {}
+        window.setTimeout(() => {
+          if (win.classList.contains('hidden')) {
+            document.querySelector(`[data-open="${windowId}"]`)?.click();
+          } else {
+            win.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+          }
+          say(`${selectedTitle} opened in the NEXUS workspace.`);
+        }, 160);
+      });
+      $('xrExit').addEventListener('click', async () => { try { await session?.end(); } catch (_) {} });
+      $('xrAppChoice').addEventListener('change', () => setStatus(`Ready to place: ${$('xrAppChoice').selectedOptions[0].textContent}`));
+      window.addEventListener('resize', () => { if (renderer && !session) { renderer.setSize(innerWidth, innerHeight, false); } });
+      window.NEXUS_XR = { start, get active() { return !!session; } };
+      setStatus('Ready · ARCore browser mode');
+    })();
+  </script>
 </body>
+
 </html>
